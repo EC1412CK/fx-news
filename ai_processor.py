@@ -1,43 +1,42 @@
-"""Claude AI processor — translate articles to Chinese and rewrite in XHS style."""
+"""Gemini AI processor — translate articles to Chinese and rewrite in XHS style."""
 
 import logging
+import time
 from dataclasses import dataclass
 
-import anthropic
+import google.generativeai as genai
 
-from config import CLAUDE_MODEL, TOPIC_HASHTAGS
+from config import GEMINI_MODEL, TOPIC_HASHTAGS
 from scraper import Article
 
 logger = logging.getLogger(__name__)
+
+# Free tier: 15 requests/minute → wait 4s between calls to stay safe
+_CALL_INTERVAL = 4
 
 
 @dataclass
 class ProcessedArticle:
     original: Article
     title_zh: str
-    summary_zh: str        # 2-3 sentence Chinese summary
-    xhs_content: str       # Full Xiaohongshu-style post
+    summary_zh: str      # 2-3 sentence Chinese summary
+    xhs_content: str     # Full Xiaohongshu-style post
     hashtags: str
 
 
 class AIProcessor:
     def __init__(self):
-        self.client = anthropic.Anthropic()  # reads ANTHROPIC_API_KEY from env
-
-    # ------------------------------------------------------------------ #
-    #  Internal helpers                                                    #
-    # ------------------------------------------------------------------ #
+        # Reads GOOGLE_API_KEY from env (configured in main.py after load_dotenv)
+        import os
+        genai.configure(api_key=os.environ["GOOGLE_API_KEY"])
+        self.model = genai.GenerativeModel(GEMINI_MODEL)
 
     def _call(self, system: str, user: str) -> str:
-        """Single Claude API call with streaming, returns full text."""
-        with self.client.messages.stream(
-            model=CLAUDE_MODEL,
-            max_tokens=4096,
-            thinking={"type": "adaptive"},
-            system=system,
-            messages=[{"role": "user", "content": user}],
-        ) as stream:
-            return stream.get_final_message().content[-1].text  # last block is text
+        """Single Gemini API call; returns response text."""
+        prompt = f"{system}\n\n{user}"
+        response = self.model.generate_content(prompt)
+        time.sleep(_CALL_INTERVAL)   # respect free-tier rate limit
+        return response.text.strip()
 
     # ------------------------------------------------------------------ #
     #  Step 1 — translate title                                            #
@@ -50,7 +49,7 @@ class AIProcessor:
             "只输出翻译结果，不要任何解释。"
         )
         user = f"请翻译以下标题：\n\n{article.title}"
-        return self._call(system, user).strip()
+        return self._call(system, user)
 
     # ------------------------------------------------------------------ #
     #  Step 2 — translate and summarize article body                       #
@@ -62,22 +61,19 @@ class AIProcessor:
             "将以下英文财经新闻文章翻译成中文，然后提炼出2-3句核心要点摘要。"
             "格式要求：直接输出中文摘要，简洁有力，突出最重要的数据和结论。"
         )
-        # Limit content length to save tokens
         content_preview = article.content[:3000]
         user = (
             f"文章标题：{article.title}\n\n"
             f"文章内容（节选）：\n{content_preview}\n\n"
             "请提供2-3句中文摘要，直接输出，无需标题或格式前缀。"
         )
-        return self._call(system, user).strip()
+        return self._call(system, user)
 
     # ------------------------------------------------------------------ #
     #  Step 3 — rewrite as XHS viral post                                  #
     # ------------------------------------------------------------------ #
 
     def _write_xhs_post(self, article: Article, title_zh: str, summary_zh: str) -> str:
-        hashtags = TOPIC_HASHTAGS.get(article.topic_tag, "#外汇 #财经 #投资")
-
         system = """你是一位小红书爆款财经博主，擅长将枯燥的财经新闻转化为年轻人爱看的干货笔记。
 
 小红书爆款写作公式：
@@ -103,7 +99,7 @@ class AIProcessor:
             f"原文内容（节选）：\n{content_preview}\n\n"
             "请写一篇爆款笔记。直接输出笔记正文，不要写任何前缀或说明。"
         )
-        return self._call(system, user).strip()
+        return self._call(system, user)
 
     # ------------------------------------------------------------------ #
     #  Public: process one article                                         #

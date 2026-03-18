@@ -66,9 +66,9 @@ def run_job():
     logger.info("=" * 60)
     logger.info("Job started at %s", datetime.now(timezone.utc).isoformat())
 
-    api_key = os.getenv("ANTHROPIC_API_KEY")
+    api_key = os.getenv("GOOGLE_API_KEY")
     if not api_key:
-        logger.error("ANTHROPIC_API_KEY not set. Aborting.")
+        logger.error("GOOGLE_API_KEY not set. Aborting.")
         return
 
     processed_urls = ProcessedURLs(STATE_FILE)

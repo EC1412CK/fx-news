@@ -10,8 +10,8 @@ ARTICLES_DIR = OUTPUT_DIR / "articles"
 IMAGES_DIR = OUTPUT_DIR / "images"
 STATE_FILE = OUTPUT_DIR / "processed_urls.json"
 
-# Claude model
-CLAUDE_MODEL = "claude-opus-4-6"
+# Gemini model (free tier: 1500 requests/day)
+GEMINI_MODEL = "gemini-1.5-flash"
 
 # Scrape interval in hours
 SCRAPE_INTERVAL_HOURS = 6
