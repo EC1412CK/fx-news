@@ -147,7 +147,7 @@
   }
 
   function parseHash() {
-    const h = location.hash.replace(/^#/, '') || '/funds';
+    const h = location.hash.replace(/^#/, '') || '/home';
     const [path, qs] = h.split('?');
     const query = Object.fromEntries(new URLSearchParams(qs || ''));
     return { path, query };

@@ -26,6 +26,7 @@ python3 build_single_html.py   # writes dist/trust-tax-demo.html (CSS + JS inlin
 
 | Area | Page | Purpose |
 |---|---|---|
+| Home | **Home** (landing page) | Opens after sign-in. Shows a welcome with your permission level and working fund, then menu boxes for the main pages, grouped by area. Each box shows a small figure (for example the number of funds or how many years are pending approval) and a **+ New** link when you can create records. Boxes you have no access to are hidden |
 | Master data | **Funds** / New Fund / Fund detail | Name, Fund ID, VPM ID, Investran ID, Aladdin ticker, entity type, financial year end, financial years, opening carried-forward loss |
 | | **Securities** / New Security | Name, ID, VPM ID, Investran ID, **Aladdin BCUSIP**, ISIN, AMIT flag |
 | | **Positions** / New Position / Position detail | One position per fund × security, with name, ID, VPM ID and Investran ID. The detail page shows open parcels, each with its own CGT date, and a ledger with running unit and cost base balances |

@@ -195,3 +195,32 @@ dl.kv dt { color: var(--muted); } dl.kv dd { margin: 0; }
   #toast { left: 12px; right: 12px; bottom: 12px; }
 }
 .form .f.chk { flex-direction: row; align-items: center; gap: 8px; }
+
+/* home / landing */
+a.brand { text-decoration: none; }
+nav.side > a:first-child { margin-top: 4px; }
+.home-hero { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px; padding: 18px 20px; margin-bottom: 8px;
+  background: linear-gradient(120deg, #13233a, #1f3a63); color: #fff; border-radius: 10px; }
+.home-hero h1 { margin: 2px 0 6px; font-size: 24px; font-weight: 600; }
+.home-hero .muted { color: #a9b8cc; }
+.home-hero .badge { background: rgba(255,255,255,.14); color: #fff; }
+.home-fund { display: flex; flex-direction: column; gap: 2px; text-align: right; }
+.home-grp { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: #5a6b80; margin: 22px 0 10px; font-weight: 600; }
+.menu-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
+.menu-box { display: flex; flex-direction: column; gap: 6px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; color: var(--text);
+  transition: border-color .15s, box-shadow .15s, transform .15s; min-height: 150px; }
+.menu-box:hover { text-decoration: none; border-color: var(--primary); box-shadow: 0 6px 18px rgba(31,86,200,.12); transform: translateY(-1px); }
+.menu-box:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.mb-ic { width: 38px; height: 38px; border-radius: 9px; background: #eaf1ff; color: var(--primary-d); display: grid; place-items: center; font-size: 18px; }
+.mb-title { font-weight: 600; font-size: 15px; }
+.mb-desc { color: var(--muted); font-size: 12.5px; line-height: 1.4; flex: 1; }
+.mb-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mb-new { font-size: 12px; font-weight: 600; color: var(--primary); padding: 3px 8px; border-radius: 4px; }
+.mb-new:hover { background: #eaf1ff; }
+@media (max-width: 860px) {
+  .home-hero { padding: 14px; } .home-fund { text-align: left; }
+  .menu-grid { grid-template-columns: 1fr 1fr; gap: 10px; }
+  .menu-box { min-height: 130px; padding: 12px; }
+  .mb-desc { font-size: 12px; }
+}
+@media (max-width: 380px) { .menu-grid { grid-template-columns: 1fr; } }

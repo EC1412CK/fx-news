@@ -5,6 +5,7 @@
   const routes = [];
 
   const NAV = [
+    [null, [['/home', '⌂', 'Home']]],
     ['Master Data', [
       ['/funds', '▦', 'Funds'],
       ['/securities', '◈', 'Securities'],
@@ -132,7 +133,7 @@
   function shell() {
     document.body.innerHTML = `
     <div class="app">
-      <div class="brand"><div class="logo">TT</div>Trust Tax</div>
+      <a class="brand" href="#/home"><div class="logo">TT</div>Trust Tax</a>
       <div class="topbar">
         <button class="menu-btn" id="menuBtn" aria-label="Menu">☰</button>
         <div class="ctx"><span class="hide-sm">Fund</span> <select id="ctxFund"></select></div>
@@ -140,7 +141,7 @@
         <span class="muted hide-sm" id="ctxFy"></span>
         <div class="user" id="userBox" title="Switch user (demo login)"><div class="avatar" id="userAv"></div><div class="hide-sm"><div id="userName"></div><div id="userPerm" style="font-size:11px"></div></div></div>
       </div>
-      <nav class="side">${NAV.map(([grp, items]) => `<div class="grp">${grp}</div>${items.map(([h, ic, l]) => `<a href="#${h}" data-nav="${h}"><span class="ic">${ic}</span>${l}</a>`).join('')}`).join('')}</nav>
+      <nav class="side">${NAV.map(([grp, items]) => `${grp ? `<div class="grp">${grp}</div>` : ''}${items.map(([h, ic, l]) => `<a href="#${h}" data-nav="${h}"><span class="ic">${ic}</span>${l}</a>`).join('')}`).join('')}</nav>
       <main id="main"></main>
       <div class="nav-scrim" id="scrim"></div>
     </div><div id="toast"></div>`;
@@ -169,7 +170,7 @@
       const u = App.user(); u.lastLogin = new Date().toISOString();
       App.activity('LOGIN', 'Session', u.id, `Signed in (switched from ${prev.username})`);
       if (!App.canSeeFund(App.S.ui.fundId)) App.S.ui.fundId = (App.funds()[0] || {}).id;
-      App.save(); m.close(); UI.toast(`Signed in as ${u.name}`); render();
+      App.save(); m.close(); UI.toast(`Signed in as ${u.name}`); if (location.hash !== '#/home') location.hash = '#/home'; else render();
     });
   }
 
@@ -233,6 +234,6 @@
     const u = App.user(); u.lastLogin = new Date().toISOString();
     App.activity('LOGIN', 'Session', u.id, 'Signed in (session start)');
     window.addEventListener('hashchange', render);
-    if (!location.hash) location.hash = '#/funds'; else render();
+    if (!location.hash) location.hash = '#/home'; else render();
   });
 })(window);

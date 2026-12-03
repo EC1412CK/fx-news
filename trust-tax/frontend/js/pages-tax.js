@@ -364,6 +364,6 @@
       toast('Settings saved');
     };
     const rb = main.querySelector('#reset');
-    if (rb) rb.onclick = async () => { if (await UI.ask('Reset demo data?', 'All local data — including users and the audit trail — is deleted and the demo dataset reloaded.', { ok: 'Reset', danger: true })) { App.S = Store.reset(); toast('Demo data reloaded'); location.hash = '#/funds'; App.render(); } };
+    if (rb) rb.onclick = async () => { if (await UI.ask('Reset demo data?', 'All local data — including users and the audit trail — is deleted and the demo dataset reloaded.', { ok: 'Reset', danger: true })) { App.S = Store.reset(); toast('Demo data reloaded'); location.hash = '#/home'; App.render(); } };
   });
 })();
