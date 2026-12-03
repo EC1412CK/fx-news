@@ -95,6 +95,12 @@ The demo fund **RFDT (Reform Scenario Demo Trust)** has transactions dated in th
 
 ## Database (`db/schema.sql`)
 
+**ER diagram:** run `python3 db/build_erd.py` to generate `dist/schema-erd.html`. It is a single self-contained, interactive page built directly from `schema.sql`, so re-run it whenever the schema changes.
+- Tables are coloured by schema, and relationship lines use crow's-foot ends.
+- Switch between showing only key columns and showing all columns. Search, zoom and fit to screen are available.
+- Tap a table to highlight its relationships and open a panel listing its columns, the tables it references and the tables that reference it.
+- The page also lists every foreign key and every view, function and trigger.
+
 Schemas: `ref` (reference data), `mst` (master data), `trn` (transactions), `tax` (parcels and results).
 
 - `ref.entity_type`, `ref.transaction_type` (CGT event and cost base effect metadata), `ref.cgt_category`, `ref.allocation_method`, `ref.tax_setting` (effective-dated), `ref.cpi_index`
