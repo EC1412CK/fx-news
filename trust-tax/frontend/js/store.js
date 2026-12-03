@@ -5,7 +5,9 @@
  */
 (function (g) {
   'use strict';
-  const KEY = 'trust-tax.v1';
+  const KEY = 'trust-tax.v2';
+  const VERSION = 2;
+  const AUDIT_CAP = 5000;
 
   const DEFAULT_SETTINGS = {
     reformDate: '2027-07-01',          // CGT reform start — discount replaced by indexation
@@ -13,13 +15,15 @@
     discountRates: { TRUST: 0.5, SUPER: 1 / 3, COMPANY: 0 },
     minTaxRate: 0.30,
     lossOrder: ['NON_DISCOUNT', 'INDEXED', 'DISCOUNT'],
+    requireSoD: true,                  // approver must differ from submitter (maker-checker)
+    logPageViews: true,                // record page views in the activity trail
   };
 
   function seed() {
     const S = {
-      version: 1, settings: JSON.parse(JSON.stringify(DEFAULT_SETTINGS)),
-      funds: [], financialYears: [], securities: [], positions: [], transactions: [], prices: [], cpi: [], taxResults: [],
-      counters: { FND: 0, SEC: 0, POS: 0, TXN: 0, TAX: 0, FY: 0 }, ui: { fundId: '' },
+      version: VERSION, settings: JSON.parse(JSON.stringify(DEFAULT_SETTINGS)),
+      funds: [], financialYears: [], securities: [], positions: [], transactions: [], prices: [], cpi: [], taxResults: [], users: [], audit: [],
+      counters: { FND: 0, SEC: 0, POS: 0, TXN: 0, TAX: 0, FY: 0, USR: 0, AUD: 0 }, ui: { fundId: '', userId: '' },
     };
     const id = (p, w) => p + String(++S.counters[p]).padStart(w || 4, '0');
 
@@ -125,12 +129,50 @@
       for (let fy = f.firstFy; fy <= last; fy++) addFinancialYear(S, f, fy);
     }
 
-    // ---- Confirm FY2025 for F1 & F3 so tax history / carry-forward has data ----
+    // ---- Users (permission levels: VIEW < EDIT < APPROVE; isAdmin = user administration) ----
+    S.users = [
+      { id: 'USR001', username: 'm.wong', name: 'Mia Wong', email: 'm.wong@example.com', title: 'Head of Fund Tax', permission: 'APPROVE', isAdmin: true, fundAccess: 'ALL', status: 'Active' },
+      { id: 'USR002', username: 'j.chen', name: 'James Chen', email: 'j.chen@example.com', title: 'Tax Accountant', permission: 'EDIT', isAdmin: false, fundAccess: 'ALL', status: 'Active' },
+      { id: 'USR003', username: 'p.shah', name: 'Priya Shah', email: 'p.shah@example.com', title: 'Fund Accountant', permission: 'EDIT', isAdmin: false, fundAccess: [F1.id, F4.id], status: 'Active' },
+      { id: 'USR004', username: 'd.kelly', name: 'Daniel Kelly', email: 'd.kelly@example.com', title: 'Tax Manager', permission: 'APPROVE', isAdmin: false, fundAccess: 'ALL', status: 'Active' },
+      { id: 'USR005', username: 't.nguyen', name: 'Tom Nguyen', email: 't.nguyen@example.com', title: 'Portfolio Analyst', permission: 'VIEW', isAdmin: false, fundAccess: 'ALL', status: 'Active' },
+      { id: 'USR006', username: 'ext.audit', name: 'External Auditor', email: 'audit@example.com', title: 'Auditor (read-only)', permission: 'VIEW', isAdmin: false, fundAccess: [F1.id, F2.id], status: 'Disabled' },
+    ];
+    S.users.forEach((u) => { u.createdAt = '2023-07-01T00:00:00Z'; u.createdBy = 'system'; });
+    S.counters.USR = S.users.length;
+    S.ui.userId = 'USR001';
+
+    // ---- Seed audit trail: creation of seed records by j.chen ----
+    // scenario (future-dated) records are stamped as entered shortly before "now"
+    let fut = 0;
+    const clamp = (ts) => ts > '2026-11-30' ? new Date(Date.parse('2026-11-30T22:00:00Z') + (fut++) * 60000).toISOString() : ts;
+    const seedAudit = (ts, user, action, entityType, entityId, fundId, summary, category) =>
+      S.audit.push({ id: 'AUD' + String(++S.counters.AUD).padStart(7, '0'), ts: clamp(ts), userId: user.id, userName: user.name, category: category || 'DATA', action, entityType, entityId, fundId: fundId || null, summary, changes: [] });
+    const [mia, james, , dan] = S.users;
+    S.users.forEach((u) => seedAudit('2023-07-01T00:00:00Z', mia, 'CREATE', 'User', u.id, null, `User ${u.username} created with ${u.permission} permission`));
+    S.funds.forEach((f) => seedAudit(f.inceptionDate + 'T09:00:00Z', james, 'CREATE', 'Fund', f.id, f.id, `Fund ${f.code} — ${f.name} created`));
+    S.securities.forEach((x) => seedAudit('2023-07-03T09:00:00Z', james, 'CREATE', 'Security', x.id, null, `Security ${x.ticker} — ${x.name} created`));
+    S.positions.forEach((p) => seedAudit(p.openDate + 'T08:30:00Z', james, 'CREATE', 'Position', p.id, p.fundId, `Position ${p.name} created`));
+    S.transactions.forEach((t) => { t.createdBy = james.username; t.createdAt = clamp(t.createdAt); seedAudit(t.createdAt, james, 'CREATE', 'Transaction', t.id, t.fundId, `${t.type} ${t.units != null ? t.units + ' units' : t.amount != null ? t.amount : ''} on ${t.tradeDate}`); });
+
+    // ---- Confirmed tax years (maker: j.chen, checker: d.kelly) ----
     S.ui.fundId = F1.id;
-    for (const f of [F1, F2, F3]) {
-      for (const fy of [2024, 2025]) confirmFY(S, f.id, fy, 'system (seed)');
-    }
-    for (const fy of [2024, 2025, 2026, 2027]) confirmFY(S, F4.id, fy, 'system (seed)');
+    const approveSeed = (f, fy) => {
+      const end = Engine.fyRange(f, fy).end;
+      const subTs = clamp(new Date(Date.parse(end) + 40 * 86400000).toISOString());
+      const appTs = clamp(new Date(Date.parse(end) + 45 * 86400000).toISOString());
+      submitFY(S, f.id, fy, james, subTs);
+      approveFY(S, f.id, fy, dan, appTs);
+      seedAudit(subTs, james, 'SUBMIT', 'TaxCalculation', `${f.id}/${fy}`, f.id, `${Engine.fyLabel(f, fy)} submitted for approval`);
+      seedAudit(appTs, dan, 'APPROVE_LOCK', 'TaxCalculation', `${f.id}/${fy}`, f.id, `${Engine.fyLabel(f, fy)} approved and locked`);
+    };
+    for (const f of [F1, F2, F3]) for (const fy of [2024, 2025]) approveSeed(f, fy);
+    for (const fy of [2024, 2025, 2026, 2027]) approveSeed(F4, fy);
+    seedAudit('2026-12-01T22:14:00Z', james, 'LOGIN', 'Session', james.id, null, 'Signed in', 'ACTIVITY');
+    seedAudit('2026-12-01T22:20:00Z', S.users[4], 'LOGIN', 'Session', S.users[4].id, null, 'Signed in', 'ACTIVITY');
+    seedAudit('2026-12-01T22:21:00Z', S.users[4], 'ACCESS_DENIED', 'Page', '/transactions/new', F1.id, 'Attempted to create a transaction without EDIT permission', 'ACTIVITY');
+    S.audit.sort((a, b) => a.ts.localeCompare(b.ts));
+    S.audit.forEach((a, i) => { a.id = 'AUD' + String(i + 1).padStart(7, '0'); });
     return S;
   }
 
@@ -142,23 +184,38 @@
     return row;
   }
 
-  function confirmFY(S, fundId, fy, user) {
+  const setFyStatus = (S, fundId, fy, status) => { const r = S.financialYears.find((x) => x.fundId === fundId && x.fy === fy); if (r) r.status = status; };
+
+  /* Maker: snapshot the calculation and submit it for approval (FY locked while pending) */
+  function submitFY(S, fundId, fy, user, ts) {
     const res = Engine.computeFY(S, fundId, fy);
-    const snap = JSON.parse(JSON.stringify(res));
-    const row = Object.assign(snap, { id: 'TAX' + String(++S.counters.TAX).padStart(5, '0'), confirmedAt: new Date().toISOString(), confirmedBy: user || 'demo.user', status: 'Confirmed' });
+    const row = Object.assign(JSON.parse(JSON.stringify(res)), {
+      id: 'TAX' + String(++S.counters.TAX).padStart(5, '0'), status: 'Pending Approval',
+      submittedAt: ts || new Date().toISOString(), submittedBy: user.username, submittedById: user.id,
+    });
     S.taxResults = S.taxResults.filter((r) => !(r.fundId === fundId && r.fy === fy));
     S.taxResults.push(row);
-    const fyRow = S.financialYears.find((x) => x.fundId === fundId && x.fy === fy);
-    if (fyRow) fyRow.status = 'Confirmed';
+    setFyStatus(S, fundId, fy, 'Pending Approval');
     return row;
   }
-
+  /* Checker: approve the submitted snapshot and lock the year */
+  function approveFY(S, fundId, fy, user, ts) {
+    const row = S.taxResults.find((r) => r.fundId === fundId && r.fy === fy && r.status === 'Pending Approval');
+    if (!row) throw new Error('Nothing pending approval');
+    Object.assign(row, { status: 'Confirmed', confirmedAt: ts || new Date().toISOString(), confirmedBy: user.username, confirmedById: user.id });
+    setFyStatus(S, fundId, fy, 'Confirmed');
+    return row;
+  }
+  function rejectFY(S, fundId, fy) {
+    S.taxResults = S.taxResults.filter((r) => !(r.fundId === fundId && r.fy === fy && r.status === 'Pending Approval'));
+    setFyStatus(S, fundId, fy, 'Open');
+  }
   function reopenFY(S, fundId, fy) {
     S.taxResults = S.taxResults.filter((r) => !(r.fundId === fundId && r.fy === fy));
-    const fyRow = S.financialYears.find((x) => x.fundId === fundId && x.fy === fy);
-    if (fyRow) fyRow.status = 'Open';
+    setFyStatus(S, fundId, fy, 'Open');
   }
 
+  /* A date is locked if its FY (or any later FY) is confirmed or pending approval */
   function isLocked(S, fundId, date) {
     const f = S.funds.find((x) => x.id === fundId);
     if (!f) return false;
@@ -166,13 +223,20 @@
     return S.taxResults.some((r) => r.fundId === fundId && r.fy >= fy);
   }
 
+  /* localStorage when available; in-memory fallback (e.g. sandboxed previews) */
+  let memory = null;
   function load() {
-    try { const raw = localStorage.getItem(KEY); if (raw) { const S = JSON.parse(raw); if (S.version === 1) return S; } } catch (e) { console.warn(e); }
+    try { const raw = localStorage.getItem(KEY); if (raw) { const S = JSON.parse(raw); if (S.version === VERSION) return S; } } catch (e) { /* storage unavailable */ }
+    if (memory) return memory;
     const S = seed(); save(S); return S;
   }
-  function save(S) { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { console.warn(e); } }
-  function reset() { localStorage.removeItem(KEY); return load(); }
+  function save(S) {
+    memory = S;
+    if (S.audit && S.audit.length > AUDIT_CAP) S.audit.splice(0, S.audit.length - AUDIT_CAP);
+    try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* storage unavailable */ }
+  }
+  function reset() { memory = null; try { localStorage.removeItem(KEY); } catch (e) { /* ignore */ } return load(); }
   function nextId(S, p, w) { S.counters[p] = (S.counters[p] || 0) + 1; return p + String(S.counters[p]).padStart(w || 4, '0'); }
 
-  g.Store = { KEY, DEFAULT_SETTINGS, seed, load, save, reset, nextId, addFinancialYear, confirmFY, reopenFY, isLocked };
+  g.Store = { KEY, DEFAULT_SETTINGS, seed, load, save, reset, nextId, addFinancialYear, submitFY, approveFY, rejectFY, reopenFY, isLocked };
 })(typeof window !== 'undefined' ? window : globalThis);

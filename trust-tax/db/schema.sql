@@ -7,7 +7,9 @@
      2. Master data    : fund, fund_financial_year, security, security_price, position
      3. Transactions   : txn, txn_lot_allocation (disposal parcel selection)
      4. Tax lots       : tax_lot, tax_lot_movement (parcels & every change to them, incl. reform MV reset)
-     5. Tax results    : cgt_event_line, tax_calculation (+ loss application), capital_loss_ledger
+     5. Tax results    : cgt_event_line, tax_calculation (+ loss application, maker-checker approval), capital_loss_ledger
+     6. Security/audit : app_user (VIEW / EDIT / APPROVE + admin flag), user_fund_access, audit_log (data changes),
+                         activity_log (sign-in, page views, exports, access denied)
 
    Conventions
      - Surrogate BIGINT/INT identity keys; business IDs (fund_code, vpm_id, investran_id,
@@ -25,6 +27,10 @@ GO
 CREATE SCHEMA trn;
 GO
 CREATE SCHEMA tax;
+GO
+CREATE SCHEMA sec;
+GO
+CREATE SCHEMA aud;
 GO
 
 /* =====================================================================
@@ -133,7 +139,7 @@ CREATE TABLE mst.fund_financial_year (
     fy_label             VARCHAR(12)   NOT NULL,      -- 'FY2025-26'
     start_date           DATE          NOT NULL,
     end_date             DATE          NOT NULL,
-    status               VARCHAR(10)   NOT NULL DEFAULT 'OPEN' CONSTRAINT ck_fy_status CHECK (status IN ('OPEN','CONFIRMED')),
+    status               VARCHAR(20)   NOT NULL DEFAULT 'OPEN' CONSTRAINT ck_fy_status CHECK (status IN ('OPEN','PENDING_APPROVAL','CONFIRMED')),
     created_at           DATETIME2(0)  NOT NULL DEFAULT SYSUTCDATETIME(),
     created_by           NVARCHAR(100) NOT NULL DEFAULT SUSER_SNAME(),
     CONSTRAINT uq_fund_fy UNIQUE (fund_id, fy),
@@ -291,6 +297,68 @@ CREATE TABLE tax.tax_lot_movement (
 CREATE INDEX ix_mvmt_lot ON tax.tax_lot_movement(tax_lot_id, movement_date);
 
 /* =====================================================================
+   6a. USERS & PERMISSIONS (defined before tax results, which reference users)
+   Permission levels are hierarchical: VIEW < EDIT < APPROVE ("Approval & Lock").
+   is_admin is independent and grants user administration.
+   ===================================================================== */
+
+CREATE TABLE sec.permission_level (
+    permission_code      VARCHAR(10)   NOT NULL CONSTRAINT pk_perm PRIMARY KEY,   -- VIEW, EDIT, APPROVE
+    description          NVARCHAR(100) NOT NULL,
+    rank_no              TINYINT       NOT NULL CONSTRAINT uq_perm_rank UNIQUE    -- 1,2,3 — higher includes lower
+);
+
+/* Capability matrix — the application checks capability_code, never the level name directly */
+CREATE TABLE sec.permission_capability (
+    permission_code      VARCHAR(10)   NOT NULL CONSTRAINT fk_pc_perm REFERENCES sec.permission_level(permission_code),
+    capability_code      VARCHAR(40)   NOT NULL,   -- e.g. TXN_EDIT, TAX_SUBMIT, TAX_APPROVE_LOCK, TAX_REOPEN, SETTINGS_EDIT
+    CONSTRAINT pk_perm_cap PRIMARY KEY (permission_code, capability_code)
+);
+
+CREATE TABLE sec.app_user (
+    user_id              INT IDENTITY  NOT NULL CONSTRAINT pk_app_user PRIMARY KEY,
+    user_code            VARCHAR(20)   NOT NULL CONSTRAINT uq_user_code UNIQUE,    -- 'USR001'
+    username             VARCHAR(100)  NOT NULL CONSTRAINT uq_username UNIQUE,     -- SSO principal
+    full_name            NVARCHAR(200) NOT NULL,
+    email                NVARCHAR(200) NOT NULL CONSTRAINT uq_user_email UNIQUE,
+    job_title            NVARCHAR(100) NULL,
+    permission_code      VARCHAR(10)   NOT NULL CONSTRAINT fk_user_perm REFERENCES sec.permission_level(permission_code),
+    is_admin             BIT           NOT NULL DEFAULT 0,
+    all_funds            BIT           NOT NULL DEFAULT 1,      -- 0 => restricted to sec.user_fund_access
+    status               VARCHAR(10)   NOT NULL DEFAULT 'ACTIVE' CONSTRAINT ck_user_status CHECK (status IN ('ACTIVE','DISABLED')),
+    last_login_at        DATETIME2(0)  NULL,
+    created_at           DATETIME2(0)  NOT NULL DEFAULT SYSUTCDATETIME(),
+    created_by           NVARCHAR(100) NOT NULL DEFAULT SUSER_SNAME(),
+    updated_at           DATETIME2(0)  NULL,
+    updated_by           NVARCHAR(100) NULL
+);
+
+CREATE TABLE sec.user_fund_access (
+    user_id              INT           NOT NULL CONSTRAINT fk_ufa_user REFERENCES sec.app_user(user_id) ON DELETE CASCADE,
+    fund_id              INT           NOT NULL CONSTRAINT fk_ufa_fund REFERENCES mst.fund(fund_id),
+    granted_at           DATETIME2(0)  NOT NULL DEFAULT SYSUTCDATETIME(),
+    granted_by           NVARCHAR(100) NOT NULL DEFAULT SUSER_SNAME(),
+    CONSTRAINT pk_user_fund_access PRIMARY KEY (user_id, fund_id)
+);
+GO
+
+/* Effective permission of a user on a fund (NULL fund = global check) */
+CREATE OR ALTER FUNCTION sec.fn_user_can (@user_id INT, @fund_id INT, @need VARCHAR(10))
+RETURNS BIT AS
+BEGIN
+    DECLARE @ok BIT = 0;
+    SELECT @ok = 1
+    FROM sec.app_user u
+    JOIN sec.permission_level have ON have.permission_code = u.permission_code
+    JOIN sec.permission_level req  ON req.permission_code  = @need
+    WHERE u.user_id = @user_id AND u.status = 'ACTIVE' AND have.rank_no >= req.rank_no
+      AND (@fund_id IS NULL OR u.all_funds = 1
+           OR EXISTS (SELECT 1 FROM sec.user_fund_access a WHERE a.user_id = u.user_id AND a.fund_id = @fund_id));
+    RETURN @ok;
+END;
+GO
+
+/* =====================================================================
    5. TAX RESULTS
    ===================================================================== */
 
@@ -300,7 +368,8 @@ CREATE TABLE tax.tax_calculation (
     fund_id              INT           NOT NULL CONSTRAINT fk_calc_fund REFERENCES mst.fund(fund_id),
     fund_fy_id           INT           NOT NULL CONSTRAINT fk_calc_fy REFERENCES mst.fund_financial_year(fund_fy_id),
     tax_setting_id       INT           NOT NULL CONSTRAINT fk_calc_setting REFERENCES ref.tax_setting(tax_setting_id),
-    calc_status          VARCHAR(12)   NOT NULL DEFAULT 'DRAFT' CONSTRAINT ck_calc_status CHECK (calc_status IN ('DRAFT','CONFIRMED','SUPERSEDED')),
+    -- maker-checker: DRAFT -> PENDING_APPROVAL -> CONFIRMED (approved & locked) | REJECTED | WITHDRAWN; CONFIRMED -> SUPERSEDED on reopen
+    calc_status          VARCHAR(20)   NOT NULL DEFAULT 'DRAFT' CONSTRAINT ck_calc_status CHECK (calc_status IN ('DRAFT','PENDING_APPROVAL','CONFIRMED','REJECTED','WITHDRAWN','SUPERSEDED')),
     calc_method          VARCHAR(20)   NOT NULL CONSTRAINT ck_calc_method CHECK (calc_method IN ('DISCOUNT','REFORM_MV')),  -- discount method / reform market value method
     reform_applies       BIT           NOT NULL,
     discount_rate        DECIMAL(9,6)  NOT NULL,
@@ -321,15 +390,25 @@ CREATE TABLE tax.tax_calculation (
     min_tax_amount       DECIMAL(19,4) NOT NULL DEFAULT 0,
     warnings             NVARCHAR(MAX) NULL,                 -- JSON array
     calculated_at        DATETIME2(0)  NOT NULL DEFAULT SYSUTCDATETIME(),
-    calculated_by        NVARCHAR(100) NOT NULL DEFAULT SUSER_SNAME(),
+    calculated_by_user_id INT          NULL CONSTRAINT fk_calc_calc_user REFERENCES sec.app_user(user_id),
+    submitted_at         DATETIME2(0)  NULL,
+    submitted_by_user_id INT           NULL CONSTRAINT fk_calc_sub_user REFERENCES sec.app_user(user_id),   -- maker (EDIT+)
     confirmed_at         DATETIME2(0)  NULL,
-    confirmed_by         NVARCHAR(100) NULL,
+    confirmed_by_user_id INT           NULL CONSTRAINT fk_calc_conf_user REFERENCES sec.app_user(user_id),  -- checker (APPROVE)
+    rejected_at          DATETIME2(0)  NULL,
+    rejected_by_user_id  INT           NULL CONSTRAINT fk_calc_rej_user REFERENCES sec.app_user(user_id),
+    reject_reason        NVARCHAR(500) NULL,
     reopened_at          DATETIME2(0)  NULL,
-    reopened_by          NVARCHAR(100) NULL,
-    CONSTRAINT ck_calc_confirm CHECK (calc_status <> 'CONFIRMED' OR (confirmed_at IS NOT NULL AND confirmed_by IS NOT NULL))
+    reopened_by_user_id  INT           NULL CONSTRAINT fk_calc_reo_user REFERENCES sec.app_user(user_id),
+    reopen_reason        NVARCHAR(500) NULL,
+    CONSTRAINT ck_calc_submit  CHECK (calc_status NOT IN ('PENDING_APPROVAL','CONFIRMED') OR (submitted_at IS NOT NULL AND submitted_by_user_id IS NOT NULL)),
+    CONSTRAINT ck_calc_confirm CHECK (calc_status <> 'CONFIRMED' OR (confirmed_at IS NOT NULL AND confirmed_by_user_id IS NOT NULL)),
+    CONSTRAINT ck_calc_reject  CHECK (calc_status <> 'REJECTED' OR reject_reason IS NOT NULL),
+    -- segregation of duties: approver must differ from submitter
+    CONSTRAINT ck_calc_sod     CHECK (confirmed_by_user_id IS NULL OR confirmed_by_user_id <> submitted_by_user_id)
 );
--- at most one CONFIRMED calculation per fund FY
-CREATE UNIQUE INDEX ux_calc_confirmed ON tax.tax_calculation(fund_fy_id) WHERE calc_status = 'CONFIRMED';
+-- at most one live (pending or confirmed) calculation per fund FY
+CREATE UNIQUE INDEX ux_calc_live ON tax.tax_calculation(fund_fy_id) WHERE calc_status IN ('PENDING_APPROVAL','CONFIRMED');
 
 /* Loss application per bucket (method statement) */
 CREATE TABLE tax.tax_calculation_loss_application (
@@ -425,11 +504,87 @@ CREATE OR ALTER VIEW tax.v_tax_history AS
            c.tax_calc_id, c.calc_method,
            c.gross_discount_gain + c.gross_non_discount_gain + c.gross_indexed_gain AS gross_gain,
            c.current_year_loss, c.opening_cf_loss, c.cf_loss_used, c.discount_applied,
-           c.net_capital_gain, c.closing_cf_loss, c.min_tax_amount, c.confirmed_at, c.confirmed_by
+           c.net_capital_gain, c.closing_cf_loss, c.min_tax_amount,
+           c.submitted_at, su.username AS submitted_by, c.confirmed_at, cu.username AS approved_by
     FROM tax.tax_calculation c
     JOIN mst.fund f                 ON f.fund_id = c.fund_id
     JOIN mst.fund_financial_year fy ON fy.fund_fy_id = c.fund_fy_id
+    LEFT JOIN sec.app_user su       ON su.user_id = c.submitted_by_user_id
+    LEFT JOIN sec.app_user cu       ON cu.user_id = c.confirmed_by_user_id
     WHERE c.calc_status = 'CONFIRMED';
+GO
+
+/* =====================================================================
+   6b. AUDIT TRAIL (append-only)
+   audit_log    : every data change, with field-level before/after
+   activity_log : user activity — LOGIN, LOGOUT, PAGE_VIEW, EXPORT, ACCESS_DENIED
+   Both are insert-only: UPDATE/DELETE are blocked by triggers and should also be DENYed to the app role.
+   ===================================================================== */
+
+CREATE TABLE aud.audit_log (
+    audit_id             BIGINT IDENTITY NOT NULL CONSTRAINT pk_audit PRIMARY KEY,
+    event_ts             DATETIME2(3)  NOT NULL DEFAULT SYSUTCDATETIME(),
+    user_id              INT           NULL CONSTRAINT fk_audit_user REFERENCES sec.app_user(user_id),
+    username             VARCHAR(100)  NOT NULL,         -- denormalised: survives user rename
+    action               VARCHAR(30)   NOT NULL CONSTRAINT ck_audit_action CHECK (action IN
+                         ('CREATE','UPDATE','DELETE','SUBMIT','APPROVE_LOCK','REJECT','WITHDRAW','REOPEN','PERMISSION_CHANGE')),
+    entity_type          VARCHAR(40)   NOT NULL,         -- Fund, Security, Position, Transaction, Price, CPI, TaxCalculation, User, Settings
+    entity_key           VARCHAR(100)  NOT NULL,         -- business id e.g. 'TXN000123', 'FND0001/2026'
+    fund_id              INT           NULL CONSTRAINT fk_audit_fund REFERENCES mst.fund(fund_id),
+    summary              NVARCHAR(500) NOT NULL,
+    reason               NVARCHAR(500) NULL,             -- mandatory for DELETE / REJECT / REOPEN in the app
+    before_json          NVARCHAR(MAX) NULL,
+    after_json           NVARCHAR(MAX) NULL,
+    client_ip            VARCHAR(45)   NULL,
+    session_id           VARCHAR(64)   NULL
+);
+CREATE INDEX ix_audit_entity ON aud.audit_log(entity_type, entity_key, event_ts);
+CREATE INDEX ix_audit_user   ON aud.audit_log(user_id, event_ts);
+CREATE INDEX ix_audit_fund   ON aud.audit_log(fund_id, event_ts);
+
+/* Field-level changes for UPDATE events */
+CREATE TABLE aud.audit_log_field (
+    audit_id             BIGINT        NOT NULL CONSTRAINT fk_alf_audit REFERENCES aud.audit_log(audit_id),
+    field_name           VARCHAR(100)  NOT NULL,
+    old_value            NVARCHAR(4000) NULL,
+    new_value            NVARCHAR(4000) NULL,
+    CONSTRAINT pk_audit_field PRIMARY KEY (audit_id, field_name)
+);
+
+CREATE TABLE aud.activity_log (
+    activity_id          BIGINT IDENTITY NOT NULL CONSTRAINT pk_activity PRIMARY KEY,
+    event_ts             DATETIME2(3)  NOT NULL DEFAULT SYSUTCDATETIME(),
+    user_id              INT           NULL CONSTRAINT fk_act_user REFERENCES sec.app_user(user_id),
+    username             VARCHAR(100)  NOT NULL,
+    action               VARCHAR(20)   NOT NULL CONSTRAINT ck_act_action CHECK (action IN ('LOGIN','LOGOUT','LOGIN_FAILED','PAGE_VIEW','EXPORT','ACCESS_DENIED')),
+    target               VARCHAR(200)  NULL,             -- page route / export name
+    fund_id              INT           NULL CONSTRAINT fk_act_fund REFERENCES mst.fund(fund_id),
+    detail               NVARCHAR(500) NULL,
+    client_ip            VARCHAR(45)   NULL,
+    user_agent           NVARCHAR(300) NULL,
+    session_id           VARCHAR(64)   NULL
+);
+CREATE INDEX ix_act_user ON aud.activity_log(user_id, event_ts);
+CREATE INDEX ix_act_ts   ON aud.activity_log(event_ts) INCLUDE (action);
+GO
+
+CREATE OR ALTER TRIGGER aud.trg_audit_log_immutable ON aud.audit_log INSTEAD OF UPDATE, DELETE AS
+    THROW 50010, 'audit_log is append-only.', 1;
+GO
+CREATE OR ALTER TRIGGER aud.trg_audit_field_immutable ON aud.audit_log_field INSTEAD OF UPDATE, DELETE AS
+    THROW 50011, 'audit_log_field is append-only.', 1;
+GO
+CREATE OR ALTER TRIGGER aud.trg_activity_log_immutable ON aud.activity_log INSTEAD OF UPDATE, DELETE AS
+    THROW 50012, 'activity_log is append-only.', 1;
+GO
+
+/* Combined audit view for the Audit Trail page */
+CREATE OR ALTER VIEW aud.v_audit_trail AS
+    SELECT 'DATA' AS category, audit_id AS event_id, event_ts, user_id, username, action, entity_type, entity_key, fund_id, summary
+    FROM aud.audit_log
+    UNION ALL
+    SELECT 'ACTIVITY', activity_id, event_ts, user_id, username, action, 'Session/Page', target, fund_id, detail
+    FROM aud.activity_log;
 GO
 
 /* =====================================================================
@@ -443,10 +598,10 @@ BEGIN
         SELECT 1
         FROM (SELECT fund_id, trade_date FROM inserted UNION ALL SELECT fund_id, trade_date FROM deleted) x
         JOIN mst.fund_financial_year fy
-          ON fy.fund_id = x.fund_id AND fy.status = 'CONFIRMED' AND fy.end_date >= x.trade_date
+          ON fy.fund_id = x.fund_id AND fy.status IN ('PENDING_APPROVAL','CONFIRMED') AND fy.end_date >= x.trade_date
     )
     BEGIN
-        THROW 50001, 'Transaction date falls in (or before) a confirmed financial year. Reopen the year first.', 1;
+        THROW 50001, 'Transaction date falls in (or before) a financial year that is pending approval or approved & locked.', 1;
     END
 END;
 GO
@@ -501,4 +656,16 @@ INSERT INTO ref.allocation_method VALUES
 
 INSERT INTO ref.tax_setting (effective_from, reform_date, mv_valuation_date, discount_rate_trust, discount_rate_super, discount_rate_company, min_tax_rate, loss_order)
 VALUES ('1985-09-20', '2027-07-01', '2027-06-30', 0.500000, 0.333333, 0.000000, 0.300000, 'NON_DISCOUNT,INDEXED,DISCOUNT');
+GO
+
+INSERT INTO sec.permission_level VALUES
+ ('VIEW',    N'View — read-only access, export', 1),
+ ('EDIT',    N'Edit — maintain master data, transactions, prices; submit tax year', 2),
+ ('APPROVE', N'Approval & Lock — approve/reject/reopen tax years, change tax settings', 3);
+
+INSERT INTO sec.permission_capability (permission_code, capability_code) VALUES
+ ('VIEW','VIEW_ALL'), ('VIEW','EXPORT'),
+ ('EDIT','VIEW_ALL'), ('EDIT','EXPORT'), ('EDIT','MASTER_EDIT'), ('EDIT','TXN_EDIT'), ('EDIT','PRICE_EDIT'), ('EDIT','CPI_EDIT'), ('EDIT','TAX_SUBMIT'),
+ ('APPROVE','VIEW_ALL'), ('APPROVE','EXPORT'), ('APPROVE','MASTER_EDIT'), ('APPROVE','TXN_EDIT'), ('APPROVE','PRICE_EDIT'), ('APPROVE','CPI_EDIT'),
+ ('APPROVE','TAX_SUBMIT'), ('APPROVE','TAX_APPROVE_LOCK'), ('APPROVE','TAX_REJECT'), ('APPROVE','TAX_REOPEN'), ('APPROVE','SETTINGS_EDIT');
 GO

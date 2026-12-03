@@ -28,7 +28,7 @@
         && (!st.position || t.positionId === st.position) && (!st.from || t.tradeDate >= st.from) && (!st.to || t.tradeDate <= st.to));
       const cats = [...new Set(Object.values(TT).map((v) => v.cat))];
       main.innerHTML = pageHead({ crumbs: [['Transactions']], title: 'Transactions', sub: `By fund — ${esc(fund.name)}`,
-        actions: `<a class="btn" href="#/disposal?fund=${st.fund}">Disposal wizard</a><a class="btn primary" href="#/transactions/new?fund=${st.fund}">+ New Transaction</a>` }) + `
+        actions: App.can('EDIT', st.fund) ? `<a class="btn" href="#/disposal?fund=${st.fund}">Disposal wizard</a><a class="btn primary" href="#/transactions/new?fund=${st.fund}">+ New Transaction</a>` : '' }) + `
       <div class="panel">${App.fundBar(st.fund, `
         <label>Position<select id="fPos"><option value="">All positions</option>${App.posOptions(st.fund).map((o) => `<option value="${o[0]}" ${o[0] === st.position ? 'selected' : ''}>${esc(o[1])}</option>`).join('')}</select></label>
         <label>Type<select id="fType"><option value="">All types</option>${cats.map((c) => `<option value="cat:${c}" ${st.type === 'cat:' + c ? 'selected' : ''}>All ${c}</option>`).join('')}
@@ -120,6 +120,7 @@
       const v = readForm(frm);
       const T = TT[v.type || t.type];
       if (!isNew) { v.fundId = t.fundId; v.type = t.type; }
+      if (!App.can('EDIT', v.fundId)) return App.deny(main, 'EDIT', 'Transactions in this fund');
       const errs = [];
       if (Store.isLocked(S, v.fundId, v.tradeDate) || (!isNew && Store.isLocked(S, t.fundId, t.tradeDate))) errs.push('The financial year for this date has a confirmed tax calculation — reopen it in Tax History first.');
       if (T.fields.includes('units') && !(v.units > 0)) errs.push('Units must be greater than zero.');
@@ -132,27 +133,31 @@
       for (const k of ['units', 'price', 'fees', 'amount', 'ratio', 'cbPct', 'targetPositionId', 'cgtDate']) if (!T.fields.includes(k)) v[k] = null;
       if (!v.settleDate) v.settleDate = v.tradeDate;
       if (T.disposal) v.allocMethod = v.allocMethod || t.allocMethod || 'FIFO';
+      const before = isNew ? null : JSON.parse(JSON.stringify(t));
       if (isNew) {
-        v.id = Store.nextId(S, 'TXN', 6); v.seq = S.counters.TXN; v.status = 'Posted'; v.createdAt = new Date().toISOString();
+        v.id = Store.nextId(S, 'TXN', 6); v.seq = S.counters.TXN; v.status = 'Posted'; v.createdAt = new Date().toISOString(); v.createdBy = App.user().username;
         S.transactions.push(v);
-      } else { delete v.allocations; Object.assign(t, v); t.allocations = T.disposal ? null : t.allocations; }
+      } else { delete v.allocations; Object.assign(t, v); t.allocations = T.disposal ? null : t.allocations; t.updatedAt = new Date().toISOString(); t.updatedBy = App.user().username; }
+      const after = isNew ? v : t;
+      App.audit(isNew ? 'CREATE' : 'UPDATE', 'Transaction', after.id, `${T.label} ${after.units != null ? after.units + ' units' : after.amount != null ? after.amount : ''} — ${(App.pos(after.positionId) || {}).name} on ${after.tradeDate}`, { fundId: after.fundId, before, after });
       App.save(); toast(`Transaction ${isNew ? v.id + ' posted' : 'saved'}`);
       location.hash = `#/transactions/${isNew ? v.id : t.id}`;
     };
   }
-  App.route(/^\/transactions\/new$/, (main, _, q) => txForm(main, null, q));
-  App.route(/^\/transactions\/([^/]+)\/edit$/, (main, [id], q) => txForm(main, App.S.transactions.find((t) => t.id === id), q));
+  App.route(/^\/transactions\/new$/, (main, _, q) => txForm(main, null, q), 'EDIT');
+  App.route(/^\/transactions\/([^/]+)\/edit$/, (main, [id], q) => { const t = App.S.transactions.find((x) => x.id === id); return t && App.can('EDIT', t.fundId) ? txForm(main, t, q) : App.deny(main, 'EDIT', 'Editing this transaction'); }, 'EDIT');
 
   App.route(/^\/transactions\/([^/]+)$/, (main, [id]) => {
     const S = App.S, t = S.transactions.find((x) => x.id === id);
     if (!t) { main.innerHTML = '<div class="empty">Transaction not found</div>'; return; }
+    if (!App.canSeeFund(t.fundId)) return App.deny(main, 'VIEW', 'This transaction');
     const T = TT[t.type], f = App.fund(t.fundId);
     const st = E.replayFund(S, t.fundId, t.tradeDate);
     const lines = st.lines.filter((l) => l.txId === t.id);
     const led = st.ledger.find((l) => l.txId === t.id && l.positionId === t.positionId);
     const locked = Store.isLocked(S, t.fundId, t.tradeDate);
     main.innerHTML = pageHead({ crumbs: [['Transactions', '#/transactions?fund=' + t.fundId], [t.id]], title: `${T.label} — ${(App.pos(t.positionId) || {}).name}`, sub: `${esc(t.id)} · ${App.fundLink(f.id)} · ${date(t.tradeDate)} ${locked ? badge('FY confirmed — locked', 'blue') : ''}`,
-      actions: locked ? '' : `<button class="btn danger" id="del">Delete</button><a class="btn primary" href="#/transactions/${t.id}/edit">Edit</a>` }) + `
+      actions: App.historyLink('Transaction', t.id) + (locked || !App.can('EDIT', t.fundId) ? '' : `<button class="btn danger" id="del">Delete</button><a class="btn primary" href="#/transactions/${t.id}/edit">Edit</a>`) }) + `
     <div class="grid2">
       <div class="panel"><div class="hd">Details</div><div class="bd"><dl class="kv">
         <dt>Type</dt><dd>${App.txBadge(t.type)} ${T.cgt !== '—' ? badge('CGT ' + T.cgt, 'blue') : ''}</dd>
@@ -168,6 +173,7 @@
         ${T.cat === 'Acquisition' ? `<dt>CGT date</dt><dd>${date(t.cgtDate || t.tradeDate)}</dd>` : ''}
         ${T.disposal ? `<dt>Lot method</dt><dd>${esc(E.ALLOC_METHODS[t.allocMethod || 'FIFO'])}</dd>` : ''}
         <dt>Reference</dt><dd>${esc(t.reference) || '—'}</dd><dt>Comments</dt><dd>${esc(t.comments) || '—'}</dd>
+        <dt>Created</dt><dd>${esc(t.createdBy || '—')} · ${date(t.createdAt)}</dd>${t.updatedBy ? `<dt>Last updated</dt><dd>${esc(t.updatedBy)} · ${date(t.updatedAt)}</dd>` : ''}
       </dl></div></div>
       <div class="panel"><div class="hd">Effect on position</div><div class="bd"><dl class="kv">
         <dt>Units after</dt><dd>${led ? units(led.unitsAfter) : '—'} ${led && led.unitsDelta ? `<span class="muted">(${led.unitsDelta > 0 ? '+' : ''}${units(led.unitsDelta)})</span>` : ''}</dd>
@@ -177,9 +183,12 @@
     ${lines.length ? `<div class="panel"><div class="hd">CGT lines generated</div><div id="lt"></div></div>` : ''}`;
     if (lines.length) table(main.querySelector('#lt'), { search: false, rows: lines, columns: cgtLineColumns(false) });
     const del = main.querySelector('#del');
-    if (del) del.onclick = () => {
-      if (!confirm(`Delete transaction ${t.id}?`)) return;
-      S.transactions = S.transactions.filter((x) => x.id !== t.id); App.save(); toast('Transaction deleted'); location.hash = '#/transactions?fund=' + t.fundId;
+    if (del) del.onclick = async () => {
+      const ok = await UI.ask(`Delete transaction ${t.id}?`, `${esc(T.label)} on ${date(t.tradeDate)} will be permanently removed. The deletion is recorded in the audit trail.`, { ok: 'Delete', danger: true, reason: 'Reason for deletion' });
+      if (!ok) return;
+      S.transactions = S.transactions.filter((x) => x.id !== t.id);
+      App.audit('DELETE', 'Transaction', t.id, `${T.label} on ${t.tradeDate} deleted — reason: ${ok.reason}`, { fundId: t.fundId, before: t, after: null });
+      App.save(); toast('Transaction deleted'); location.hash = '#/transactions?fund=' + t.fundId;
     };
   });
 
@@ -208,6 +217,7 @@
 
   /* ======================= DISPOSAL ======================= */
   App.route(/^\/disposal$/, (main, _, q) => {
+    if (!App.can('EDIT', App.fundId(q))) return App.deny(main, 'EDIT', 'Disposals for this fund');
     const S = App.S;
     const st = { fundId: App.fundId(q), positionId: q.position || '', type: q.type || 'SALE', date: q.date || UI.today(), settleDate: '', units: '', price: '', fees: 0,
       method: 'MIN_TAX', specific: {}, reference: '', comments: '' };
@@ -305,10 +315,13 @@
           id: Store.nextId(S, 'TXN', 6), fundId: st.fundId, positionId: st.positionId, type: st.type, tradeDate: st.date, settleDate: st.settleDate || st.date,
           units: Number(st.units), price: st.type === 'WRITE_OFF' ? 0 : Number(st.price), fees: Number(st.fees || 0), amount: null,
           allocMethod: st.method, allocations: ch.allocations.map((a) => ({ lotId: a.lotId, units: a.units })),
-          reference: st.reference, comments: `Generated by disposal wizard (${st.method})`, status: 'Posted', createdAt: new Date().toISOString(),
+          reference: st.reference, comments: `Generated by disposal wizard (${st.method})`, status: 'Posted', createdAt: new Date().toISOString(), createdBy: App.user().username,
         };
         tx.seq = S.counters.TXN;
-        S.transactions.push(tx); App.save();
+        if (!App.can('EDIT', tx.fundId)) return App.deny(main, 'EDIT', 'Disposals in this fund');
+        S.transactions.push(tx);
+        App.audit('CREATE', 'Transaction', tx.id, `${TT[tx.type].label} ${tx.units} units @ ${tx.price} — ${(App.pos(tx.positionId) || {}).name} via disposal wizard (${tx.allocMethod}); gain/(loss) ${ch.totalGain.toFixed(2)}`, { fundId: tx.fundId, after: tx });
+        App.save();
         toast(`Disposal ${tx.id} posted — gain/(loss) ${ch.totalGain.toFixed(2)}`);
         location.hash = `#/transactions/${tx.id}`;
       };

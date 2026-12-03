@@ -92,6 +92,7 @@
     for (const el of form.elements) {
       if (!el.name) continue;
       if (el.type === 'checkbox') o[el.name] = el.checked;
+      else if (el.type === 'radio') { if (el.checked) o[el.name] = el.value; }
       else if (el.type === 'number') o[el.name] = el.value === '' ? null : Number(el.value);
       else o[el.name] = el.value.trim();
     }
@@ -118,6 +119,33 @@
     return { el: bg.querySelector('.modal'), close };
   }
 
+  /* Promise-based confirm dialog (native confirm() is blocked in sandboxed iframes).
+     o: { ok: 'Confirm', danger: bool, reason: 'label' (asks for a text reason, required) } */
+  function ask(title, html, o) {
+    o = o || {};
+    return new Promise((resolve) => {
+      const m = modal(title, `<div>${html}</div>${o.reason ? `<label class="f" style="margin-top:12px;display:flex;flex-direction:column;gap:4px"><span class="muted">${esc(o.reason)} <span class="neg">*</span></span><textarea id="askReason" rows="2"></textarea></label>` : ''}
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px"><button class="btn" id="askNo">Cancel</button><button class="btn ${o.danger ? 'danger' : 'primary'}" id="askYes">${esc(o.ok || 'Confirm')}</button></div>`);
+      let done = false;
+      const finish = (v) => { if (done) return; done = true; m.close(); resolve(v); };
+      m.el.querySelector('#askNo').onclick = () => finish(null);
+      m.el.parentElement.addEventListener('click', (e) => { if (e.target === m.el.parentElement) finish(null); });
+      m.el.querySelector('.x').addEventListener('click', () => finish(null));
+      m.el.querySelector('#askYes').onclick = () => {
+        const r = o.reason ? m.el.querySelector('#askReason').value.trim() : '';
+        if (o.reason && !r) { toast('Please enter a reason', true); return; }
+        finish({ reason: r });
+      };
+    });
+  }
+
+  function download(text, filename, type) {
+    try {
+      const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: type || 'text/csv' })); a.download = filename;
+      document.body.appendChild(a); a.click(); a.remove();
+    } catch (e) { toast('Download not available in this view', true); }
+  }
+
   function parseHash() {
     const h = location.hash.replace(/^#/, '') || '/funds';
     const [path, qs] = h.split('?');
@@ -131,5 +159,5 @@
     return s ? '?' + s : '';
   }
 
-  g.UI = { esc, money, units, date, pct, today, badge, pageHead, table, field, readForm, toast, modal, parseHash, qs };
+  g.UI = { download, ask, esc, money, units, date, pct, today, badge, pageHead, table, field, readForm, toast, modal, parseHash, qs };
 })(window);

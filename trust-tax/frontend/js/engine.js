@@ -450,7 +450,7 @@
 
   // ---------- annual capital gain / loss ----------
   function openingCarryForward(S, fund, fy) {
-    const prior = S.taxResults.filter((r) => r.fundId === fund.id && r.fy < fy).sort((a, b) => b.fy - a.fy)[0];
+    const prior = S.taxResults.filter((r) => r.fundId === fund.id && r.fy < fy && r.status === 'Confirmed').sort((a, b) => b.fy - a.fy)[0];
     if (prior) return { amount: prior.closingCfLoss, source: `Confirmed ${fyLabel(fund, prior.fy)}`, priorFy: prior.fy };
     return { amount: Number(fund.openingCfLoss || 0), source: 'Fund opening balance', priorFy: null };
   }

@@ -10,19 +10,36 @@
     const fundId = App.fundId(q), fund = App.fund(fundId);
     const fyOpts = App.fySelectOptions(fundId);
     const fy = Number(q.fy) || App.currentFy(fund) - 1;
-    const confirmed = S.taxResults.find((r) => r.fundId === fundId && r.fy === fy);
+    const snap = S.taxResults.find((x) => x.fundId === fundId && x.fy === fy);
+    const confirmed = snap && snap.status === 'Confirmed' ? snap : null;
+    const pending = snap && snap.status === 'Pending Approval' ? snap : null;
+    const me = App.user();
+    const sodBlocked = pending && S.settings.requireSoD && pending.submittedById === me.id;
     const r = E.computeFY(S, fundId, fy);
     const rate = r.discountRate;
     const bucketName = { NON_DISCOUNT: 'Non-discount gains (≤ 12 months / post-reform excess)', INDEXED: 'Indexed gains (post-reform, CPI)', DISCOUNT: 'Discountable gains (pre-reform, > 12 months)' };
-    const drift = confirmed && Math.abs(confirmed.netCapitalGain - r.netCapitalGain) + Math.abs(confirmed.closingCfLoss - r.closingCfLoss) > 0.005;
+    const drift = snap && Math.abs(snap.netCapitalGain - r.netCapitalGain) + Math.abs(snap.closingCfLoss - r.closingCfLoss) > 0.005;
+    let actions = `<button class="btn" id="csv">Export lines (CSV)</button>`;
+    if (confirmed) actions += `<a class="btn" href="#/tax-history?fund=${fundId}&fy=${fy}">View in Tax History</a>`;
+    else if (pending) {
+      if (App.can('APPROVE', fundId) && !sodBlocked) actions += `<button class="btn danger" id="reject">Reject</button><button class="btn primary" id="approve">Approve &amp; Lock</button>`;
+      else if (pending.submittedById === me.id) actions += `<button class="btn" id="withdraw">Withdraw submission</button>`;
+    } else if (App.can('EDIT', fundId)) {
+      actions += `<button class="btn primary" id="submit">Submit ${esc(r.fyLabel)} for approval</button>`;
+      if (App.can('APPROVE', fundId) && !S.settings.requireSoD) actions += `<button class="btn primary" id="direct">Approve &amp; Lock</button>`;
+    }
+    const stBadge = confirmed ? badge('Approved & locked', 'blue') : pending ? badge('Pending approval', 'amber') : badge('Draft', '');
     const priorOpen = S.financialYears.filter((x) => x.fundId === fundId && x.fy < fy && x.status !== 'Confirmed' && x.fy >= (fund.firstFy || 0));
 
     main.innerHTML = pageHead({ crumbs: [['Tax'], ['Capital Gain / Loss']], title: 'Capital Gain / Loss Calculation',
-      sub: `${esc(fund.name)} · ${esc(r.fyLabel)} (${date(r.start)} – ${date(r.end)}) · ${confirmed ? badge('Confirmed', 'blue') : badge('Draft', 'amber')}`,
-      actions: `<button class="btn" id="csv">Export lines (CSV)</button>${confirmed ? `<a class="btn" href="#/tax-history?fund=${fundId}">View in Tax History</a>` : `<button class="btn primary" id="confirm">Confirm ${esc(r.fyLabel)}</button>`}` }) + `
+      sub: `${esc(fund.name)} · ${esc(r.fyLabel)} (${date(r.start)} – ${date(r.end)}) · ${stBadge}`, actions }) + `
+    <div class="steps"><span class="${!snap ? 'on' : 'done'}">1. Calculate (draft)</span><span class="${pending ? 'on' : confirmed ? 'done' : ''}">2. Submit for approval <small>Edit</small></span><span class="${confirmed ? 'done on' : ''}">3. Approve &amp; lock <small>Approval &amp; Lock</small></span></div>
     <div class="panel">${App.fundBar(fundId, `<label>Financial year<select id="fy">${fyOpts.map((o) => `<option value="${o[0]}" ${Number(o[0]) === fy ? 'selected' : ''}>${esc(o[1])}</option>`).join('')}</select></label>
       <span class="muted" style="align-self:center">Method: ${r.inScope ? (r.end >= S.settings.reformDate ? 'CGT reform — market value method at ' + date(S.settings.reformDate) + ' + CPI indexation' : 'Discount method (reform applies from ' + date(S.settings.reformDate) + ')') : 'Discount method (entity excluded from reform)'} · Discount ${UI.pct(rate)}</span>`)}</div>
-    ${confirmed ? `<div class="alert ${drift ? 'warn' : 'ok'}">Confirmed by <b>${esc(confirmed.confirmedBy)}</b> on ${date(confirmed.confirmedAt)}. ${drift ? `<b>Live recalculation differs from the confirmed result</b> (confirmed NCG ${money(confirmed.netCapitalGain)}, CF loss ${money(confirmed.closingCfLoss)}). Reopen the year in Tax History to re-confirm.` : 'Live recalculation agrees with the confirmed snapshot.'}</div>` : ''}
+    ${pending ? `<div class="alert warn">Submitted for approval by <b>${esc(pending.submittedBy)}</b> on ${date(pending.submittedAt)} — snapshot net capital gain <b>${money(pending.netCapitalGain)}</b>, CF loss <b>${money(pending.closingCfLoss)}</b>. Transactions in this year are locked while pending.
+      ${sodBlocked ? '<br><b>Segregation of duties:</b> you submitted this calculation, so another approver must approve it.' : !App.can('APPROVE', fundId) ? '<br>Awaiting a user with <b>Approval &amp; Lock</b> permission.' : ''}
+      ${drift ? '<br><b>Live recalculation differs from the submitted snapshot</b> — reject and resubmit.' : ''}</div>` : ''}
+    ${confirmed ? `<div class="alert ${drift ? 'warn' : 'ok'}">Submitted by <b>${esc(confirmed.submittedBy || '—')}</b>${confirmed.submittedAt ? ' on ' + date(confirmed.submittedAt) : ''}; approved &amp; locked by <b>${esc(confirmed.confirmedBy)}</b> on ${date(confirmed.confirmedAt)}. ${drift ? `<b>Live recalculation differs from the confirmed result</b> (confirmed NCG ${money(confirmed.netCapitalGain)}, CF loss ${money(confirmed.closingCfLoss)}). Reopen the year in Tax History to re-confirm.` : 'Live recalculation agrees with the confirmed snapshot.'}</div>` : ''}
     ${priorOpen.length ? `<div class="alert warn">Prior year(s) not confirmed: ${priorOpen.map((x) => `<a href="#/cgt?fund=${fundId}&fy=${x.fy}">${esc(x.label)}</a>`).join(', ')}. Confirm them first so the carried-forward loss rolls correctly.</div>` : ''}
     ${r.warnings.length ? `<div class="alert warn"><b>Warnings</b><ul>${r.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul></div>` : ''}
     <div class="kpis">
@@ -59,27 +76,61 @@
     main.querySelector('#fy').onchange = (e) => location.hash = '#/cgt' + qs({ fund: fundId, fy: e.target.value });
     table(main.querySelector('#lines'), { rows: r.lines, columns: App.cgtLineColumns(true), empty: 'No CGT events in this financial year.',
       foot: (rows) => { const cols = App.cgtLineColumns(true); return cols.map((c, i) => c.key === 'gain' ? `<b>${money(rows.reduce((a, l) => a + l.gain, 0))}</b>` : i === 0 ? 'Total' : ''); } });
-    const cb = main.querySelector('#confirm');
-    if (cb) cb.onclick = () => {
-      if (priorOpen.length && !confirm('Prior years are not confirmed. Confirm anyway?')) return;
-      if (!confirm(`Confirm ${r.fyLabel} for ${fund.code}?\n\nNet capital gain: ${r.netCapitalGain.toFixed(2)}\nCarried-forward loss to next year: ${r.closingCfLoss.toFixed(2)}\n\nTransactions in this year will be locked.`)) return;
-      Store.confirmFY(S, fundId, fy, 'Tax Analyst'); App.save(); toast(`${r.fyLabel} confirmed`); App.render();
-    };
+    const summary = `<dl class="kv"><dt>Fund</dt><dd>${esc(fund.code)} — ${esc(fund.name)}</dd><dt>Year</dt><dd>${esc(r.fyLabel)}</dd>
+      <dt>Net capital gain</dt><dd><b>${money(r.netCapitalGain)}</b></dd><dt>CF loss to next year</dt><dd><b>${money(r.closingCfLoss)}</b></dd></dl>
+      ${priorOpen.length ? '<div class="alert warn" style="margin-top:10px">Prior years are not approved yet — the opening carried-forward loss may change.</div>' : ''}`;
+    const tag = `${fundId}/${fy}`;
+    const on = (id, fn) => { const b = main.querySelector('#' + id); if (b) b.onclick = fn; };
+    on('submit', async () => {
+      if (!await UI.ask(`Submit ${r.fyLabel} for approval?`, summary + '<p class="muted">The result is snapshotted and transactions in this year are locked until approved or rejected.</p>', { ok: 'Submit' })) return;
+      Store.submitFY(S, fundId, fy, me);
+      App.audit('SUBMIT', 'TaxCalculation', tag, `${r.fyLabel} submitted for approval — NCG ${r.netCapitalGain.toFixed(2)}, CF loss ${r.closingCfLoss.toFixed(2)}`, { fundId });
+      toast(`${r.fyLabel} submitted for approval`); App.render();
+    });
+    on('direct', async () => {
+      if (!await UI.ask(`Approve & lock ${r.fyLabel}?`, summary, { ok: 'Approve & Lock' })) return;
+      Store.submitFY(S, fundId, fy, me); Store.approveFY(S, fundId, fy, me);
+      App.audit('APPROVE_LOCK', 'TaxCalculation', tag, `${r.fyLabel} approved and locked (direct) — NCG ${r.netCapitalGain.toFixed(2)}, CF loss ${r.closingCfLoss.toFixed(2)}`, { fundId });
+      toast(`${r.fyLabel} approved & locked`); App.render();
+    });
+    on('approve', async () => {
+      if (!await UI.ask(`Approve & lock ${r.fyLabel}?`, summary + (drift ? '<div class="alert err">Live recalculation differs from the submitted snapshot.</div>' : '') + `<p class="muted">Submitted by ${esc(pending.submittedBy)}. Closing CF loss becomes ${esc(E.fyLabel(fund, fy + 1))}'s opening balance.</p>`, { ok: 'Approve & Lock' })) return;
+      Store.approveFY(S, fundId, fy, me);
+      App.audit('APPROVE_LOCK', 'TaxCalculation', tag, `${r.fyLabel} approved and locked — NCG ${pending.netCapitalGain.toFixed(2)}, CF loss ${pending.closingCfLoss.toFixed(2)} (submitted by ${pending.submittedBy})`, { fundId });
+      toast(`${r.fyLabel} approved & locked`); App.render();
+    });
+    on('reject', async () => {
+      const ok = await UI.ask(`Reject ${r.fyLabel}?`, 'The submission is returned to draft and the year is unlocked.', { ok: 'Reject', danger: true, reason: 'Reason for rejection' });
+      if (!ok) return;
+      Store.rejectFY(S, fundId, fy);
+      App.audit('REJECT', 'TaxCalculation', tag, `${r.fyLabel} rejected — ${ok.reason}`, { fundId });
+      toast('Submission rejected'); App.render();
+    });
+    on('withdraw', async () => {
+      if (!await UI.ask(`Withdraw ${r.fyLabel} submission?`, 'The year returns to draft and is unlocked.', { ok: 'Withdraw' })) return;
+      Store.rejectFY(S, fundId, fy);
+      App.audit('WITHDRAW', 'TaxCalculation', tag, `${r.fyLabel} submission withdrawn by submitter`, { fundId });
+      toast('Submission withdrawn'); App.render();
+    });
     main.querySelector('#csv').onclick = () => {
       const head = ['date', 'txId', 'cgtEvent', 'position', 'parcel', 'cgtDate', 'segment', 'units', 'proceeds', 'costBase', 'indexFactor', 'indexedCostBase', 'gain', 'category'];
       const rows = r.lines.map((l) => [l.date, l.txId, l.cgtEvent, (App.pos(l.positionId) || {}).name, l.lotId, l.cgtDate, l.component, l.units, l.proceeds, l.costBase, l.indexFactor || '', l.indexedCostBase || '', l.gain, l.category]);
       const csv = [head, ...rows].map((x) => x.map((v) => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`).join(',')).join('\n');
-      const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = `cgt_${fund.code}_${fy}.csv`; a.click();
+      UI.download(csv, `cgt_${fund.code}_${fy}.csv`);
+      App.activity('EXPORT', 'TaxCalculation', `${fundId}/${fy}`, `Exported ${r.lines.length} CGT lines (${fund.code} ${r.fyLabel})`, fundId);
     };
   });
 
   /* ======================= PAST TAX HISTORY ======================= */
   App.route(/^\/tax-history$/, (main, _, q) => {
     const S = App.S, fundId = App.fundId(q), fund = App.fund(fundId);
-    const rows = S.taxResults.filter((r) => r.fundId === fundId).sort((a, b) => b.fy - a.fy);
+    const rows = S.taxResults.filter((r) => r.fundId === fundId && r.status === 'Confirmed').sort((a, b) => b.fy - a.fy);
+    const pend = S.taxResults.filter((r) => r.status === 'Pending Approval' && App.canSeeFund(r.fundId));
     const sel = q.fy ? rows.find((r) => r.fy === Number(q.fy)) : null;
     main.innerHTML = pageHead({ crumbs: [['Tax'], ['Tax History']], title: 'Past Tax History', sub: 'Confirmed capital gain / loss results — closing carried-forward loss becomes next year\'s opening balance',
       actions: `<a class="btn primary" href="#/cgt?fund=${fundId}">Go to calculation</a>` }) + `
+    ${pend.length ? `<div class="panel"><div class="hd">Pending approval (all funds)</div><div class="bd flush"><table class="dt"><thead><tr><th>Fund</th><th>Year</th><th class="r">Net capital gain</th><th class="r">CF loss</th><th>Submitted</th><th></th></tr></thead><tbody>
+      ${pend.map((p) => `<tr><td>${App.fundLink(p.fundId)}</td><td>${esc(p.fyLabel)}</td><td class="r">${money(p.netCapitalGain)}</td><td class="r">${money(p.closingCfLoss)}</td><td>${esc(p.submittedBy)} · ${date(p.submittedAt)}</td><td><a class="btn sm" href="#/cgt?fund=${p.fundId}&fy=${p.fy}">Review</a></td></tr>`).join('')}</tbody></table></div></div>` : ''}
     <div class="panel">${App.fundBar(fundId)}<div id="t"></div></div>
     ${sel ? `<div class="panel"><div class="hd">${esc(sel.fyLabel)} — confirmed snapshot<div class="right"><a href="#/tax-history?fund=${fundId}">close</a></div></div><div class="bd">
       <div class="grid2"><dl class="kv">
@@ -89,7 +140,7 @@
       </dl><dl class="kv">
         <dt>Opening CF loss</dt><dd>${money(sel.openingCfLoss)} <span class="muted">${esc(sel.openingSource)}</span></dd><dt>CF loss used</dt><dd>${money(sel.cfLossUsed)}</dd>
         <dt>Net capital gain</dt><dd><b>${money(sel.netCapitalGain)}</b></dd><dt>Closing CF loss</dt><dd><b>${money(sel.closingCfLoss)}</b></dd>
-        <dt>Confirmed</dt><dd>${esc(sel.confirmedBy)} · ${date(sel.confirmedAt)}</dd><dt>Snapshot ID</dt><dd class="mono">${esc(sel.id)}</dd>
+        <dt>Submitted</dt><dd>${esc(sel.submittedBy || '—')} · ${date(sel.submittedAt)}</dd><dt>Approved &amp; locked</dt><dd>${esc(sel.confirmedBy)} · ${date(sel.confirmedAt)}</dd><dt>Snapshot ID</dt><dd class="mono">${esc(sel.id)}</dd>
       </dl></div></div><div id="sl"></div></div>` : ''}`;
     App.bindFundBar(main, (v) => location.hash = '#/tax-history' + qs({ fund: v }));
     const latest = rows[0];
@@ -105,13 +156,18 @@
         { key: 'discountApplied', label: 'Discount', r: true, fmt: (r) => money(r.discountApplied) },
         { key: 'netCapitalGain', label: 'Net capital gain', r: true, fmt: (r) => `<b>${money(r.netCapitalGain)}</b>` },
         { key: 'closingCfLoss', label: 'CF loss → next year', r: true, fmt: (r) => `<b>${money(r.closingCfLoss)}</b>` },
-        { key: 'confirmedAt', label: 'Confirmed', fmt: (r) => `${date(r.confirmedAt)} <span class="muted">${esc(r.confirmedBy)}</span>` },
-        { label: '', nosort: true, fmt: (r) => r === latest ? `<button class="btn sm danger" data-reopen="${r.fy}">Reopen</button>` : '' },
+        { key: 'submittedBy', label: 'Prepared by', fmt: (r) => esc(r.submittedBy || '—') },
+        { key: 'confirmedAt', label: 'Approved & locked', fmt: (r) => `${date(r.confirmedAt)} <span class="muted">${esc(r.confirmedBy)}</span>` },
+        { label: '', nosort: true, fmt: (r) => r === latest && App.can('APPROVE', fundId) ? `<button class="btn sm danger" data-reopen="${r.fy}">Reopen</button>` : '' },
       ],
-      after: (el) => el.querySelectorAll('[data-reopen]').forEach((b) => b.onclick = () => {
+      after: (el) => el.querySelectorAll('[data-reopen]').forEach((b) => b.onclick = async () => {
         const fy = Number(b.dataset.reopen);
-        if (!confirm(`Reopen ${E.fyLabel(fund, fy)}? The confirmed snapshot will be removed and transactions unlocked.`)) return;
-        Store.reopenFY(S, fundId, fy); App.save(); toast('Year reopened'); App.render();
+        const ok = await UI.ask(`Reopen ${E.fyLabel(fund, fy)}?`, 'The approved snapshot is removed and transactions in this year are unlocked. It must be resubmitted and approved again.', { ok: 'Reopen', danger: true, reason: 'Reason for reopening' });
+        if (!ok) return;
+        const old = S.taxResults.find((x) => x.fundId === fundId && x.fy === fy);
+        Store.reopenFY(S, fundId, fy);
+        App.audit('REOPEN', 'TaxCalculation', `${fundId}/${fy}`, `${E.fyLabel(fund, fy)} reopened — ${ok.reason} (was NCG ${old.netCapitalGain.toFixed(2)}, CF loss ${old.closingCfLoss.toFixed(2)})`, { fundId });
+        toast('Year reopened'); App.render();
       }),
     });
     if (sel) table(main.querySelector('#sl'), { rows: sel.lines, columns: App.cgtLineColumns(true) });
@@ -134,7 +190,7 @@
         if (st.tab === 'reform') for (const f of S.funds) if (E.reformApplies(f)) E.replayFund(S, f.id, d).lots.forEach((l) => held.add(App.pos(l.positionId).securityId));
         const secs = st.tab === 'reform' ? S.securities.filter((s) => held.has(s.id)) : S.securities;
         body.innerHTML = `${st.tab === 'reform' ? `<div class="alert">Market value method: parcels held by in-scope funds at the reform date are reset to market value. Enter the closing price on ${date(d)} for every security below. ${secs.length} securities held.</div>` : ''}
-        <div class="panel"><div class="toolbar"><label>Price date<input type="date" id="pd" value="${d}" ${st.tab === 'reform' ? 'readonly' : ''}></label><label>Source<select id="src"><option>Manual</option><option>Aladdin</option><option>Exchange close</option><option>Fund manager</option><option>Scenario</option></select></label><span class="grow"></span><button class="btn primary" id="saveAll">Save prices</button></div>
+        <div class="panel"><div class="toolbar"><label>Price date<input type="date" id="pd" value="${d}" ${st.tab === 'reform' ? 'readonly' : ''}></label><label>Source<select id="src"><option>Manual</option><option>Aladdin</option><option>Exchange close</option><option>Fund manager</option><option>Scenario</option></select></label><span class="grow"></span>${App.can('EDIT') ? '<button class="btn primary" id="saveAll">Save prices</button>' : '<span class="muted">View only</span>'}</div>
         <div class="tbl-wrap"><table class="dt"><thead><tr><th>Security</th><th>BCUSIP</th><th class="r">Previous price</th><th>Prev. date</th><th class="r">Price on ${date(d)}</th><th>Status</th></tr></thead><tbody>
         ${secs.map((s) => { const ex = S.prices.find((p) => p.securityId === s.id && p.date === d); 
           const before = S.prices.filter((p) => p.securityId === s.id && p.date < d).sort((a, b) => b.date.localeCompare(a.date))[0];
@@ -142,12 +198,16 @@
           <td class="r"><input type="number" class="num" step="any" style="width:120px" data-sec="${s.id}" value="${ex ? ex.price : ''}"></td><td>${ex ? badge('Saved', 'green') : badge('Missing', st.tab === 'reform' ? 'red' : '')}</td></tr>`; }).join('') || '<tr><td colspan="6" class="empty">No securities</td></tr>'}
         </tbody></table></div></div>`;
         const pd = body.querySelector('#pd'); pd.onchange = () => { st.date = pd.value; draw(); };
-        body.querySelector('#saveAll').onclick = () => {
+        if (App.can('EDIT')) body.querySelector('#saveAll').onclick = () => {
           const src = body.querySelector('#src').value; let n = 0;
           body.querySelectorAll('input[data-sec]').forEach((i) => {
             if (i.value === '') return;
+            const old = S.prices.find((p) => p.securityId === i.dataset.sec && p.date === d);
+            if (old && Number(old.price) === Number(i.value)) return;
             S.prices = S.prices.filter((p) => !(p.securityId === i.dataset.sec && p.date === d));
-            S.prices.push({ securityId: i.dataset.sec, date: d, price: Number(i.value), source: src }); n++;
+            const row = { securityId: i.dataset.sec, date: d, price: Number(i.value), source: src };
+            S.prices.push(row); n++;
+            App.audit(old ? 'UPDATE' : 'CREATE', 'Price', `${App.sec(row.securityId).ticker}@${d}`, `Price ${App.sec(row.securityId).ticker} ${d}: ${old ? old.price + ' → ' : ''}${row.price}`, { before: old, after: row });
           });
           App.save(); toast(`${n} price(s) saved for ${date(d)}`); draw();
         };
@@ -156,7 +216,7 @@
         const rows = S.prices.filter((p) => p.securityId === sid).sort((a, b) => b.date.localeCompare(a.date));
         body.innerHTML = `<div class="grid2" style="grid-template-columns: 2fr 1fr">
           <div class="panel"><div class="toolbar"><label>Security<select id="sec">${App.secOptions().map((o) => `<option value="${o[0]}" ${o[0] === sid ? 'selected' : ''}>${esc(o[1])}</option>`).join('')}</select></label></div><div id="t"></div></div>
-          <form class="panel" id="frm"><div class="hd">Add / update price</div><div class="bd"><div class="form" style="grid-template-columns:1fr">
+          <form class="panel" id="frm" ${App.can('EDIT') ? '' : 'hidden'}><div class="hd">Add / update price</div><div class="bd"><div class="form" style="grid-template-columns:1fr">
             ${field({ name: 'date', label: 'Date', type: 'date', value: UI.today(), required: true })}
             ${field({ name: 'price', label: 'Price', type: 'number', required: true })}
             ${field({ name: 'source', label: 'Source', type: 'select', blank: false, options: [['Manual', 'Manual'], ['Aladdin', 'Aladdin'], ['Exchange close', 'Exchange close'], ['Fund manager', 'Fund manager']] })}
@@ -164,12 +224,21 @@
         body.querySelector('#sec').onchange = (e) => { st.security = e.target.value; draw(); };
         table(body.querySelector('#t'), { search: false, rows, empty: 'No prices', columns: [
           { key: 'date', label: 'Date', fmt: (p) => date(p.date) }, { key: 'price', label: 'Price', r: true, fmt: (p) => money(p.price, { dp: 4 }) }, { key: 'source', label: 'Source' },
-          { label: '', nosort: true, fmt: (p) => `<button class="btn sm danger" data-del="${p.date}">Delete</button>` }],
-          after: (el) => el.querySelectorAll('[data-del]').forEach((b) => b.onclick = () => { S.prices = S.prices.filter((p) => !(p.securityId === sid && p.date === b.dataset.del)); App.save(); draw(); }) });
+          { label: '', nosort: true, fmt: (p) => App.can('EDIT') ? `<button class="btn sm danger" data-del="${p.date}">Delete</button>` : '' }],
+          after: (el) => el.querySelectorAll('[data-del]').forEach((b) => b.onclick = () => {
+            const old = S.prices.find((p) => p.securityId === sid && p.date === b.dataset.del);
+            S.prices = S.prices.filter((p) => p !== old);
+            App.audit('DELETE', 'Price', `${App.sec(sid).ticker}@${old.date}`, `Price ${App.sec(sid).ticker} ${old.date} (${old.price}) deleted`, { before: old });
+            draw(); }) });
         body.querySelector('#frm').onsubmit = (e) => {
           e.preventDefault(); const v = readForm(e.target);
-          S.prices = S.prices.filter((p) => !(p.securityId === sid && p.date === v.date));
-          S.prices.push({ securityId: sid, date: v.date, price: v.price, source: v.source }); App.save(); toast('Price saved'); draw();
+          if (!App.can('EDIT')) return App.deny(main, 'EDIT', 'Entering prices');
+          const old = S.prices.find((p) => p.securityId === sid && p.date === v.date);
+          S.prices = S.prices.filter((p) => p !== old);
+          const row = { securityId: sid, date: v.date, price: v.price, source: v.source };
+          S.prices.push(row);
+          App.audit(old ? 'UPDATE' : 'CREATE', 'Price', `${App.sec(sid).ticker}@${v.date}`, `Price ${App.sec(sid).ticker} ${v.date}: ${old ? old.price + ' → ' : ''}${v.price}`, { before: old, after: row });
+          toast('Price saved'); draw();
         };
       }
     };
@@ -234,7 +303,7 @@
     main.innerHTML = pageHead({ crumbs: [['Reference'], ['CPI Index']], title: 'CPI Index', sub: 'ABS CPI (All groups, weighted average of eight capital cities) used for post-reform cost base indexation' }) + `
     <div class="alert warn">Seeded values are <b>sample data</b>. Replace with ABS 6401.0 published figures before use. Indexation factor = CPI of the quarter ending on/before the CGT event ÷ CPI of the quarter ending on/before the index base date (rounded to 3 d.p., minimum 1.000).</div>
     <div class="grid2" style="grid-template-columns: 2fr 1fr"><div class="panel" id="t"></div>
-    <form class="panel" id="frm"><div class="hd">Add / update quarter</div><div class="bd"><div class="form" style="grid-template-columns:1fr">
+    <form class="panel" id="frm" ${App.can('EDIT') ? '' : 'hidden'}><div class="hd">Add / update quarter</div><div class="bd"><div class="form" style="grid-template-columns:1fr">
       ${field({ name: 'quarter', label: 'Quarter (YYYY-Qn)', required: true, placeholder: '2027-Q1' })}
       ${field({ name: 'index', label: 'Index value', type: 'number', required: true })}
       ${field({ name: 'status', label: 'Status', type: 'select', blank: false, options: [['Published', 'Published'], ['Projected', 'Projected']] })}
@@ -246,7 +315,11 @@
       e.preventDefault(); const v = readForm(e.target);
       const m = /^(\d{4})-Q([1-4])$/.exec(v.quarter); if (!m) return toast('Quarter must be YYYY-Qn', true);
       const mo = Number(m[2]) * 3; const end = `${m[1]}-${String(mo).padStart(2, '0')}-${mo === 6 || mo === 9 ? 30 : 31}`;
-      S.cpi = S.cpi.filter((c) => c.quarter !== v.quarter); S.cpi.push({ quarter: v.quarter, periodEnd: end, index: v.index, status: v.status }); App.save(); toast('CPI saved'); App.render();
+      const old = S.cpi.find((c) => c.quarter === v.quarter);
+      const row = { quarter: v.quarter, periodEnd: end, index: v.index, status: v.status };
+      S.cpi = S.cpi.filter((c) => c !== old); S.cpi.push(row);
+      App.audit(old ? 'UPDATE' : 'CREATE', 'CPI', v.quarter, `CPI ${v.quarter}: ${old ? old.index + ' → ' : ''}${v.index}`, { before: old, after: row });
+      toast('CPI saved'); App.render();
     };
   });
 
@@ -266,10 +339,13 @@
       ${field({ name: 'SUPER', label: 'Complying super funds', type: 'number', value: Math.round(st.discountRates.SUPER * 1e6) / 1e6 })}
       ${field({ name: 'COMPANY', label: 'Companies', type: 'number', value: st.discountRates.COMPANY })}
       <div class="form-section">Capital loss application</div>
+      <div class="form-section">Controls</div>
+      ${field({ name: 'requireSoD', label: 'Segregation of duties — approver must be different from the submitter', type: 'checkbox', value: st.requireSoD !== false, span: 'span2' })}
+      ${field({ name: 'logPageViews', label: 'Record page views in the activity audit trail', type: 'checkbox', value: st.logPageViews !== false })}
       ${field({ name: 'lossOrder', label: 'Order of applying losses to gains', type: 'select', blank: false, span: 'span2', value: st.lossOrder.join(','), options: perms.map((p) => [p.join(','), p.map((x) => ORD[x]).join(' → ')]),
         help: 'Taxpayers may choose the order; applying losses to non-discount gains first usually minimises net capital gain.' })}
     </div></div>
-    <div class="form-actions"><button type="button" class="btn danger" id="reset">Reset demo data</button><span style="flex:1"></span><button class="btn primary">Save settings</button></div></form>
+    <div class="form-actions">${App.can('ADMIN') ? '<button type="button" class="btn danger" id="reset">Reset demo data</button>' : ''}<span style="flex:1"></span>${App.can('APPROVE') ? '<button class="btn primary">Save settings</button>' : '<span class="muted">Changing tax settings requires Approval &amp; Lock permission</span>'}</div></form>
     <div class="panel"><div class="hd">Notes on the model</div><div class="bd help" style="border:0">
       <ul>
         <li><b>Market value method</b>: for funds where the reform applies, every parcel held at the reform date is deemed reset to market value (price on the reset price date). On a later disposal, the gain is split into a <b>pre-reform segment</b> (MV − original cost base, discount if held &gt; 12 months) and a <b>post-reform segment</b> (proceeds − MV cost base, CPI-indexed if held &gt; 12 months, no discount).</li>
@@ -280,10 +356,14 @@
       </ul></div></div>`;
     main.querySelector('#frm').onsubmit = (e) => {
       e.preventDefault(); const v = readForm(e.target);
-      Object.assign(st, { reformDate: v.reformDate, mvValuationDate: v.mvValuationDate, minTaxRate: v.minTaxRate, lossOrder: v.lossOrder.split(',') });
+      if (!App.can('APPROVE')) return App.deny(main, 'APPROVE', 'Changing tax settings');
+      const before = JSON.parse(JSON.stringify(st));
+      Object.assign(st, { reformDate: v.reformDate, mvValuationDate: v.mvValuationDate, minTaxRate: v.minTaxRate, lossOrder: v.lossOrder.split(','), requireSoD: v.requireSoD, logPageViews: v.logPageViews });
       st.discountRates = { TRUST: v.TRUST, SUPER: v.SUPER, COMPANY: v.COMPANY };
-      App.save(); toast('Settings saved');
+      App.audit('UPDATE', 'Settings', 'TAX_SETTINGS', 'Tax settings updated', { before, after: st });
+      toast('Settings saved');
     };
-    main.querySelector('#reset').onclick = () => { if (confirm('Delete all local data and reload the demo dataset?')) { App.S = Store.reset(); toast('Demo data reloaded'); location.hash = '#/funds'; App.render(); } };
+    const rb = main.querySelector('#reset');
+    if (rb) rb.onclick = async () => { if (await UI.ask('Reset demo data?', 'All local data — including users and the audit trail — is deleted and the demo dataset reloaded.', { ok: 'Reset', danger: true })) { App.S = Store.reset(); toast('Demo data reloaded'); location.hash = '#/funds'; App.render(); } };
   });
 })();

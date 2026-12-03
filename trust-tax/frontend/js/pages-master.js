@@ -4,7 +4,7 @@
   const { esc, money, units, date, badge, pageHead, table, field, readForm, toast } = UI;
   const E = Engine;
 
-  const statusBadge = (s) => badge(s, s === 'Active' || s === 'Open' ? 'green' : s === 'Confirmed' ? 'blue' : '');
+  const statusBadge = (s) => badge(s, s === 'Active' || s === 'Open' ? 'green' : s === 'Confirmed' ? 'blue' : s === 'Pending Approval' ? 'amber' : s === 'Disabled' ? 'red' : '');
   const regimeBadge = (f) => E.reformApplies(f) ? badge('CGT reform applies', 'purple') : badge('Reform excluded', '');
   const MONTH_OPTS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'].map((m, i) => [i + 1, m]);
 
@@ -18,9 +18,9 @@
   App.route(/^\/funds$/, (main) => {
     const S = App.S;
     main.innerHTML = pageHead({ crumbs: [['Master Data'], ['Funds']], title: 'Funds', sub: 'Trusts and funds subject to CGT calculation',
-      actions: `<a class="btn primary" href="#/funds/new">+ New Fund</a>` }) + `<div class="panel" id="t"></div>`;
+      actions: App.can('EDIT') ? `<a class="btn primary" href="#/funds/new">+ New Fund</a>` : '' }) + `<div class="panel" id="t"></div>`;
     table(main.querySelector('#t'), {
-      rows: S.funds,
+      rows: App.funds(),
       href: (f) => `/funds/${f.id}`,
       columns: [
         { key: 'id', label: 'Fund ID', fmt: (f) => `<span class="mono">${esc(f.id)}</span>` },
@@ -75,6 +75,8 @@
       v.reformApplies = v.reformApplies === 'Y' ? true : v.reformApplies === 'N' ? false : '';
       v.fyEndMonth = Number(v.fyEndMonth);
       v.openingCfLoss = Number(v.openingCfLoss || 0);
+      if (!isNew && !App.can('EDIT', f.id)) return App.deny(main, 'EDIT', 'Editing this fund');
+      const before = isNew ? null : JSON.parse(JSON.stringify(f));
       if (isNew) {
         v.id = Store.nextId(S, 'FND');
         v.firstFy = v.firstFy || E.fyOf(v, v.inceptionDate);
@@ -86,24 +88,28 @@
         delete v.fyEndMonth; delete v.firstFy;
         Object.assign(f, v);
       }
+      const after = isNew ? v : f;
+      App.audit(isNew ? 'CREATE' : 'UPDATE', 'Fund', after.id, `Fund ${after.code} — ${after.name} ${isNew ? 'created' : 'updated'}`, { fundId: after.id, before, after });
       App.save();
       toast(isNew ? `Fund ${v.code} created` : 'Fund saved');
       location.hash = `#/funds/${isNew ? v.id : f.id}`;
     };
   }
-  App.route(/^\/funds\/new$/, (main) => fundForm(main, null));
-  App.route(/^\/funds\/([^/]+)\/edit$/, (main, [id]) => fundForm(main, App.fund(id)));
+  App.route(/^\/funds\/new$/, (main) => fundForm(main, null), 'EDIT');
+  App.route(/^\/funds\/([^/]+)\/edit$/, (main, [id]) => App.can('EDIT', id) ? fundForm(main, App.fund(id)) : App.deny(main, 'EDIT', 'Editing this fund'), 'EDIT');
 
   App.route(/^\/funds\/([^/]+)$/, (main, [id]) => {
     const S = App.S, f = App.fund(id);
     if (!f) { main.innerHTML = '<div class="empty">Fund not found</div>'; return; }
+    if (!App.canSeeFund(f.id)) return App.deny(main, 'VIEW', 'This fund');
     App.setFund(f.id);
+    const ed = App.can('EDIT', f.id);
     const fys = S.financialYears.filter((x) => x.fundId === f.id).sort((a, b) => b.fy - a.fy);
     const h = E.holdings(S, f.id, UI.today());
     const totMv = h.rows.reduce((s, r) => s + (r.mv || 0), 0), totCb = h.rows.reduce((s, r) => s + r.costBase, 0);
     const cf = E.openingCarryForward(S, f, App.currentFy(f));
     main.innerHTML = pageHead({ crumbs: [['Master Data'], ['Funds', '#/funds'], [f.code]], title: f.name, sub: `${esc(f.id)} · ${regimeBadge(f)} ${statusBadge(f.status)}`,
-      actions: `<a class="btn" href="#/transactions/new?fund=${f.id}">+ Transaction</a><a class="btn" href="#/positions/new?fund=${f.id}">+ Position</a><a class="btn primary" href="#/funds/${f.id}/edit">Edit</a>` }) + `
+      actions: App.historyLink('Fund', f.id) + (ed ? `<a class="btn" href="#/transactions/new?fund=${f.id}">+ Transaction</a><a class="btn" href="#/positions/new?fund=${f.id}">+ Position</a><a class="btn primary" href="#/funds/${f.id}/edit">Edit</a>` : '') }) + `
     <div class="kpis">
       <div class="kpi"><div class="l">Positions held</div><div class="v">${h.rows.length}</div><div class="s">as at today</div></div>
       <div class="kpi"><div class="l">Cost base</div><div class="v">${money(totCb, { dp: 0 })}</div></div>
@@ -119,7 +125,7 @@
         <dt>FY end</dt><dd>${MONTH_OPTS[f.fyEndMonth - 1][1]}</dd><dt>Inception</dt><dd>${date(f.inceptionDate)}</dd>
         <dt>Base currency</dt><dd>${esc(f.baseCcy)}</dd><dt>Opening CF loss</dt><dd>${money(f.openingCfLoss)}</dd>
       </dl></div></div>
-      <div class="panel"><div class="hd">Financial years<div class="right"><button class="btn sm" id="addFy">+ Add next FY</button></div></div><div class="bd flush" id="fyT"></div></div>
+      <div class="panel"><div class="hd">Financial years<div class="right">${ed ? '<button class="btn sm" id="addFy">+ Add next FY</button>' : ''}</div></div><div class="bd flush" id="fyT"></div></div>
     </div>
     <div class="panel"><div class="hd">Positions<div class="right"><a href="#/holdings?fund=${f.id}">View holdings →</a></div></div><div id="posT"></div></div>`;
 
@@ -129,12 +135,13 @@
         { key: 'label', label: 'Financial Year', fmt: (x) => `<a href="#/cgt?fund=${f.id}&fy=${x.fy}">${esc(x.label)}</a>` },
         { key: 'startDate', label: 'Start', fmt: (x) => date(x.startDate) }, { key: 'endDate', label: 'End', fmt: (x) => date(x.endDate) },
         { key: 'status', label: 'Status', fmt: (x) => statusBadge(x.status) },
-        { label: 'Net capital gain', r: true, nosort: true, fmt: (x) => { const r = S.taxResults.find((t) => t.fundId === f.id && t.fy === x.fy); return r ? money(r.netCapitalGain) : '<span class="muted">—</span>'; } },
+        { label: 'Net capital gain', r: true, nosort: true, fmt: (x) => { const r = S.taxResults.find((t) => t.fundId === f.id && t.fy === x.fy && t.status === 'Confirmed'); return r ? money(r.netCapitalGain) : '<span class="muted">—</span>'; } },
       ],
     });
-    main.querySelector('#addFy').onclick = () => {
+    if (ed) main.querySelector('#addFy').onclick = () => {
       const max = Math.max(f.firstFy - 1, ...fys.map((x) => x.fy));
-      Store.addFinancialYear(S, f, max + 1); App.save(); toast(`${E.fyLabel(f, max + 1)} added`); App.render();
+      const row = Store.addFinancialYear(S, f, max + 1);
+      App.audit('CREATE', 'FinancialYear', row.id, `${row.label} added to ${f.code}`, { fundId: f.id, after: row }); App.save(); toast(`${E.fyLabel(f, max + 1)} added`); App.render();
     };
     const posRows = S.positions.filter((p) => p.fundId === f.id).map((p) => Object.assign({}, p, { h: h.rows.find((r) => r.positionId === p.id) }));
     table(main.querySelector('#posT'), {
@@ -153,7 +160,7 @@
   App.route(/^\/securities$/, (main) => {
     const S = App.S;
     main.innerHTML = pageHead({ crumbs: [['Master Data'], ['Securities']], title: 'Securities', sub: 'Security master',
-      actions: `<a class="btn primary" href="#/securities/new">+ New Security</a>` }) + `<div class="panel" id="t"></div>`;
+      actions: App.can('EDIT') ? `<a class="btn primary" href="#/securities/new">+ New Security</a>` : '' }) + `<div class="panel" id="t"></div>`;
     table(main.querySelector('#t'), {
       rows: S.securities, href: (s) => `/securities/${s.id}`,
       columns: [
@@ -196,18 +203,21 @@
       const v = readForm(e.target);
       const err = [uniqueCheck(S.securities, 'bcusip', v.bcusip, s.id, 'BCUSIP'), uniqueCheck(S.securities, 'vpmId', v.vpmId, s.id, 'VPM ID'), uniqueCheck(S.securities, 'investranId', v.investranId, s.id, 'Investran ID')].filter(Boolean)[0];
       if (err) return toast(err, true);
+      const before = isNew ? null : JSON.parse(JSON.stringify(s));
       if (isNew) { v.id = Store.nextId(S, 'SEC'); S.securities.push(v); } else { delete v.id; Object.assign(s, v); }
+      const after = isNew ? v : s;
+      App.audit(isNew ? 'CREATE' : 'UPDATE', 'Security', after.id, `Security ${after.ticker} — ${after.name} ${isNew ? 'created' : 'updated'}`, { before, after });
       App.save(); toast('Security saved'); location.hash = `#/securities/${isNew ? v.id : s.id}`;
     };
   }
-  App.route(/^\/securities\/new$/, (main) => secForm(main, null));
-  App.route(/^\/securities\/([^/]+)\/edit$/, (main, [id]) => secForm(main, App.sec(id)));
+  App.route(/^\/securities\/new$/, (main) => secForm(main, null), 'EDIT');
+  App.route(/^\/securities\/([^/]+)\/edit$/, (main, [id]) => secForm(main, App.sec(id)), 'EDIT');
   App.route(/^\/securities\/([^/]+)$/, (main, [id]) => {
     const S = App.S, s = App.sec(id);
     if (!s) { main.innerHTML = '<div class="empty">Security not found</div>'; return; }
     const prices = S.prices.filter((p) => p.securityId === s.id).sort((a, b) => b.date.localeCompare(a.date));
     main.innerHTML = pageHead({ crumbs: [['Master Data'], ['Securities', '#/securities'], [s.ticker]], title: `${s.ticker} — ${s.name}`, sub: `${esc(s.id)} ${statusBadge(s.status)}`,
-      actions: `<a class="btn" href="#/prices?security=${s.id}">+ Price</a><a class="btn primary" href="#/securities/${s.id}/edit">Edit</a>` }) + `
+      actions: App.historyLink('Security', s.id) + (App.can('EDIT') ? `<a class="btn" href="#/prices?security=${s.id}">+ Price</a><a class="btn primary" href="#/securities/${s.id}/edit">Edit</a>` : '') }) + `
     <div class="grid2">
       <div class="panel"><div class="hd">Security details</div><div class="bd"><dl class="kv">
         <dt>Security ID</dt><dd class="mono">${esc(s.id)}</dd><dt>VPM ID</dt><dd>${esc(s.vpmId)}</dd><dt>Investran ID</dt><dd>${esc(s.investranId)}</dd>
@@ -218,7 +228,7 @@
     </div>
     <div class="panel"><div class="hd">Positions in this security</div><div id="post"></div></div>`;
     table(main.querySelector('#pt'), { search: false, rows: prices.slice(0, 12), columns: [{ key: 'date', label: 'Date', fmt: (p) => date(p.date) }, { key: 'price', label: 'Price', r: true, fmt: (p) => money(p.price, { dp: 4 }) }, { key: 'source', label: 'Source' }] });
-    table(main.querySelector('#post'), { search: false, rows: S.positions.filter((p) => p.securityId === s.id), href: (p) => `/positions/${p.id}`,
+    table(main.querySelector('#post'), { search: false, rows: S.positions.filter((p) => p.securityId === s.id && App.canSeeFund(p.fundId)), href: (p) => `/positions/${p.id}`,
       columns: [{ key: 'id', label: 'Position ID' }, { key: 'name', label: 'Name' }, { label: 'Fund', sort: (p) => p.fundId, fmt: (p) => App.fundLink(p.fundId) }, { key: 'status', label: 'Status', fmt: (p) => statusBadge(p.status) }] });
   });
 
@@ -229,7 +239,7 @@
       const h = E.holdings(S, fundId, UI.today());
       const rows = S.positions.filter((p) => p.fundId === fundId).map((p) => Object.assign({}, p, { h: h.rows.find((r) => r.positionId === p.id) }));
       main.innerHTML = pageHead({ crumbs: [['Master Data'], ['Positions']], title: 'Positions', sub: 'A position is a fund × security holding; units and parcels (each with its own CGT date) are built from transactions.',
-        actions: `<a class="btn primary" href="#/positions/new?fund=${fundId}">+ New Position</a>` }) + `<div class="panel">${App.fundBar(fundId)}<div id="t"></div></div>`;
+        actions: App.can('EDIT', fundId) ? `<a class="btn primary" href="#/positions/new?fund=${fundId}">+ New Position</a>` : '' }) + `<div class="panel">${App.fundBar(fundId)}<div id="t"></div></div>`;
       App.bindFundBar(main, draw);
       table(main.querySelector('#t'), {
         rows, href: (p) => `/positions/${p.id}`,
@@ -288,19 +298,25 @@
       const err = [uniqueCheck(S.positions, 'vpmId', v.vpmId, p.id, 'VPM ID'), uniqueCheck(S.positions, 'investranId', v.investranId, p.id, 'Investran ID')].filter(Boolean)[0];
       if (err) return toast(err, true);
       delete v.andTx;
+      if (!App.can('EDIT', v.fundId || p.fundId)) return App.deny(main, 'EDIT', 'Positions in this fund');
+      const before = isNew ? null : JSON.parse(JSON.stringify(p));
       if (isNew) { v.id = Store.nextId(S, 'POS'); S.positions.push(v); } else { delete v.id; delete v.fundId; delete v.securityId; Object.assign(p, v); }
+      const after = isNew ? v : p;
+      App.audit(isNew ? 'CREATE' : 'UPDATE', 'Position', after.id, `Position ${after.name} ${isNew ? 'created' : 'updated'}`, { fundId: after.fundId, before, after });
       App.save(); toast('Position saved');
       const pid = isNew ? v.id : p.id;
       location.hash = andTx ? `#/transactions/new?fund=${v.fundId || p.fundId}&position=${pid}&type=PURCHASE` : `#/positions/${pid}`;
     };
   }
-  App.route(/^\/positions\/new$/, (main, _, q) => posForm(main, null, q));
-  App.route(/^\/positions\/([^/]+)\/edit$/, (main, [id], q) => posForm(main, App.pos(id), q));
+  App.route(/^\/positions\/new$/, (main, _, q) => posForm(main, null, q), 'EDIT');
+  App.route(/^\/positions\/([^/]+)\/edit$/, (main, [id], q) => App.pos(id) && App.can('EDIT', App.pos(id).fundId) ? posForm(main, App.pos(id), q) : App.deny(main, 'EDIT', 'Editing this position'), 'EDIT');
 
   App.route(/^\/positions\/([^/]+)$/, (main, [id], q) => {
     const S = App.S, p = App.pos(id);
     if (!p) { main.innerHTML = '<div class="empty">Position not found</div>'; return; }
+    if (!App.canSeeFund(p.fundId)) return App.deny(main, 'VIEW', 'This position');
     const f = App.fund(p.fundId), s = App.sec(p.securityId);
+    const ed = App.can('EDIT', p.fundId);
     const asOf = q.asOf || UI.today();
     const st = E.replayFund(S, f.id, asOf);
     const lots = st.lots.filter((l) => l.positionId === p.id);
@@ -310,7 +326,7 @@
     const txMap = Object.fromEntries(S.transactions.map((t) => [t.id, t]));
     const realised = st.lines.filter((l) => l.positionId === p.id).reduce((a, l) => a + l.gain, 0);
     main.innerHTML = pageHead({ crumbs: [['Master Data'], ['Positions', '#/positions'], [p.name]], title: p.name, sub: `${esc(p.id)} · ${App.fundLink(f.id)} · ${esc(App.secLabel(s.id))} ${statusBadge(p.status)}`,
-      actions: `<a class="btn" href="#/transactions/new?fund=${f.id}&position=${p.id}">+ Transaction</a><a class="btn" href="#/disposal?fund=${f.id}&position=${p.id}">Dispose</a><a class="btn primary" href="#/positions/${p.id}/edit">Edit</a>` }) + `
+      actions: App.historyLink('Position', p.id) + (ed ? `<a class="btn" href="#/transactions/new?fund=${f.id}&position=${p.id}">+ Transaction</a><a class="btn" href="#/disposal?fund=${f.id}&position=${p.id}">Dispose</a><a class="btn primary" href="#/positions/${p.id}/edit">Edit</a>` : '') }) + `
     <div class="kpis">
       <div class="kpi"><div class="l">Units held</div><div class="v">${units(tot.u)}</div><div class="s">as at ${date(asOf)}</div></div>
       <div class="kpi"><div class="l">Cost base</div><div class="v">${money(tot.cb)}</div><div class="s">${lots.length} open parcel(s)</div></div>

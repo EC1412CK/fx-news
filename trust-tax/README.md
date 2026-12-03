@@ -12,7 +12,15 @@ cd trust-tax/frontend
 python3 -m http.server 8080   # open http://localhost:8080
 ```
 
-Go to **Tax Settings → Reset demo data** to reload the demo dataset.
+Go to **Tax Settings → Reset demo data** to reload the demo dataset (this needs a user administrator).
+
+### Open on a phone (single HTML file)
+
+```bash
+python3 build_single_html.py   # writes dist/trust-tax-demo.html (CSS + JS inlined, ~200 KB)
+```
+
+`dist/trust-tax-demo.html` is a single self-contained file. Open it from the phone's Files app, an email attachment or cloud storage, or from any static host. The layout is responsive: below 860 px the sidebar becomes a ☰ drawer, forms switch to one column and tables scroll sideways. Data is saved in the browser. If browser storage is blocked, the app keeps data in memory for the session.
 
 ## Pages
 
@@ -28,6 +36,8 @@ Go to **Tax Settings → Reset demo data** to reload the demo dataset.
 | | **Tax Lots** | All open parcels in a fund, with CGT date, cost base, reform market value reset and index base date |
 | Tax | **Capital Gain / Loss** | Annual calculation for a fund and financial year: method statement, loss application, carried-forward roll-forward, CGT event lines, CSV export and **Confirm** |
 | | **Tax History** | Confirmed results for each year. The closing carried-forward loss becomes the next year's opening balance. Only the latest confirmed year can be reopened |
+| Administration | **User Admin** | Create and edit users. Each user has a permission level (**View / Edit / Approval & Lock**), an optional *user administrator* flag, and access to all funds or only selected ones. Only user administrators can open this page |
+| | **Audit Trail** | Log of every data change, with before and after values for each field, plus user activity (sign-in/out, page views, exports, denied access). Filter by user, action, record type, fund and date, then export to CSV. Each fund, security, position, transaction and user has a **History** button that opens its audit records |
 | Reference | **CPI Index**, **Tax Settings** | CPI figures for indexation, reform dates, discount rates, the minimum tax rate and the order in which losses are applied |
 
 ## Transaction types (what affects cost base)
@@ -59,6 +69,29 @@ The demo fund **RFDT (Reform Scenario Demo Trust)** has transactions dated in th
 
 > This is a prototype and not tax advice. Seeded prices, CPI figures and identifiers are sample data. Check the rules against the enacted legislation and ATO guidance before relying on them.
 
+## Users, permissions and approval
+
+| Capability | View | Edit | Approval & Lock |
+|---|:-:|:-:|:-:|
+| View all pages for assigned funds, export CSV | ✔ | ✔ | ✔ |
+| Create/edit funds, securities, positions, transactions, disposals, prices, CPI | | ✔ | ✔ |
+| Submit a tax year for approval | | ✔ | ✔ |
+| Approve & lock or reject a tax year; reopen a locked year; change tax settings | | | ✔ |
+
+- The three levels are cumulative. **User administrator** is a separate flag that can be given to a user at any level.
+- **Fund access** limits which funds a user can see and act on. Funds outside a user's access are hidden from them.
+- **Tax years go through maker-checker approval:** `Draft → Pending approval → Approved & locked`. If it is rejected, it goes back to Draft.
+  - Once a year is submitted, its transactions are locked.
+  - With *segregation of duties* turned on (the default), the person who approves must be different from the person who submitted.
+  - Rejecting, reopening and deleting all require a reason, and the reason is recorded in the audit trail.
+- **Demo sign-in:** click the user chip at the top right to act as a different demo user. Every switch is logged. Demo users:
+  - `m.wong`: Approval & Lock, user administrator
+  - `d.kelly`: Approval & Lock
+  - `j.chen`: Edit, all funds
+  - `p.shah`: Edit, SCGT and RFDT only
+  - `t.nguyen`: View
+  - `ext.audit`: disabled
+
 ## Database (`db/schema.sql`)
 
 Schemas: `ref` (reference data), `mst` (master data), `trn` (transactions), `tax` (parcels and results).
@@ -68,4 +101,7 @@ Schemas: `ref` (reference data), `mst` (master data), `trn` (transactions), `tax
 - `trn.txn`, `trn.txn_lot_allocation` (which parcels each disposal used)
 - `tax.tax_lot` (parcel with CGT date and a snapshot of the reform market value reset), `tax.tax_lot_movement` (every change to a parcel; used for running balances)
 - `tax.tax_calculation` (draft, confirmed and superseded runs), `tax.tax_calculation_loss_application`, `tax.cgt_event_line`, `tax.capital_loss_ledger` (carried-forward loss roll-forward)
-- `tax.fn_holdings_asof`, `mst.fn_price_asof`, `tax.v_tax_history`, and a trigger that blocks changes to transactions in confirmed years
+- `sec.permission_level`, `sec.permission_capability`, `sec.app_user`, `sec.user_fund_access`, `sec.fn_user_can()`
+- `aud.audit_log` and `aud.audit_log_field` (data changes, with before and after values), `aud.activity_log` (user activity), `aud.v_audit_trail`. Triggers prevent rows in these tables from being changed or deleted.
+- `tax.tax_calculation` tracks the submit, approve, reject and reopen steps. A CHECK constraint stops the same user from submitting and approving.
+- `tax.fn_holdings_asof`, `mst.fn_price_asof`, `tax.v_tax_history`, and a trigger that blocks changes to transactions in years that are pending approval or locked
